@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Ketsu Koi</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="page.css" />
+    <script type="importmap">{"imports":{"./renderer.js":"./browser-renderer.js"}}</script>
+    <script type="module">
+      import { start, onError } from './browser-app.js'
+      start().catch(onError)
+    </script>
+  </head>
+  <body>
+    <canvas></canvas>
+    <textarea tabindex="-1" inputmode="none" aria-label="Keyboard input" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+    <p id="error" role="alert" hidden></p>
+  </body>
+</html>

@@ -1,0 +1,5 @@
+Package {
+    name: "koi"
+    entry: "koi.main"
+    deps: [Dep { name: "ketsu.engine" }]
+}

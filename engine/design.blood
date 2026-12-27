@@ -1,0 +1,279 @@
+namespace ketsu.engine
+
+// Assets travel with the project. Only names cross from the story into the renderer.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Asset {
+    pub id: str
+    pub kind: str
+    pub name: str = ""
+    @std.Json(omit_empty) pub ambience: str = ""
+    pub data: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Button {
+    pub id: str
+    pub label: str = "Button"
+    pub normal: str = ""
+    pub hover: str = ""
+    pub pressed: str = ""
+    pub disabled: str = ""
+    pub slice: u64 = 0
+    pub when: str = ""
+    // Text color, #RRGGBB or a palette asset id. Empty keeps the default.
+    @std.Json(omit_empty) pub ink: str = ""
+}
+
+// Layer order is paint order. Coordinates are percentages of the containing screen.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Layer {
+    pub kind: str
+    pub x: u64 = 0
+    pub y: u64 = 0
+    pub w: u64 = 100
+    pub h: u64 = 100
+    pub source: str = ""
+    pub text: str = ""
+    pub when: str = ""
+    @std.Json(omit_empty) pub ink: str = ""
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Template {
+    pub id: str
+    pub name: str = ""
+    pub screen: str = "story"
+    pub layers: Vec<Layer> = []
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Binding {
+    pub on: str
+    pub target: str = ""
+    pub when: str = ""
+    pub action: str
+    pub value: str = ""
+}
+
+pub const TRIGGERS: [str; 7] = ["click", "hover", "enter", "advance", "type", "menu", "scene"]
+pub const ACTIONS_UI: [str; 18] = ["sound", "music", "stop", "pose", "scene", "set", "goto", "next", "back", "menu", "save", "load", "start", "log", "auto", "hide", "mute", "link"]
+pub const STORY_LAYERS: [str; 8] = ["art", "expression", "dialogue", "choices", "button", "text", "speaker", "panel"]
+pub const MENU_LAYERS: [str; 6] = ["art", "title", "menu", "button", "text", "panel"]
+pub const CONTROLS: [str; 7] = ["save", "load", "menu", "log", "auto", "back", "hide"]
+
+pub fn Project.asset(p: Project, id: str) -> Option<u64> {
+    if !id.is_empty() { for i in 0..p.assets.len() { if p.assets[i].id == id { return .Some(i) } } }
+    .None
+}
+
+pub fn Project.has(p: Project, kind: str, id: str) -> bool {
+    if p.asset(id) is .Some(i) { return p.assets[i].kind == kind }
+    false
+}
+
+pub fn Project.button(p: Project, id: str) -> Option<u64> {
+    if !id.is_empty() { for i in 0..p.buttons.len() { if p.buttons[i].id == id { return .Some(i) } } }
+    .None
+}
+
+pub fn Project.template(p: Project, id: str) -> Option<u64> {
+    if !id.is_empty() { for i in 0..p.templates.len() { if p.templates[i].id == id { return .Some(i) } } }
+    .None
+}
+
+pub fn Project.layout_for(p: Project, i: u64) -> Option<u64> {
+    let name = p.screens[i].layout
+    if name.is_empty() && p.screens[i].kind == "canvas" { return .None }
+    if name.is_empty() { p.template(p.base) } else { p.template(name) }
+}
+
+@derive(Copy)
+pub enum ButtonState { Normal, Hover, Pressed, Disabled }
+
+pub fn Button.texture(b: Button, state: ButtonState) -> str {
+    if state is .Disabled && !b.disabled.is_empty() { return b.disabled.clone() }
+    if state is .Hover || state is .Pressed {
+        if state is .Pressed && !b.pressed.is_empty() { return b.pressed.clone() }
+        if !b.hover.is_empty() { return b.hover.clone() }
+    }
+    b.normal.clone()
+}
+
+pub fn asset_id(id: str) -> bool {
+    if id.len() > 56 || id.starts_with("builtin.") { return false }
+    let parts = id.split(".")
+    if parts.len() < 3 { return false }
+    for part in parts { if !identifier(part) { return false } }
+    true
+}
+
+pub fn color_value(hex: str) -> Option<u32> {
+    if hex.len() != 7 || !hex.starts_with("#") { return .None }
+    let rgb = 0u32
+    for i in 1..7 { rgb = (rgb << 4) | std.enc.hex_nibble(hex.byte(i))?.to_u32() }
+    .Some(rgb)
+}
+
+pub fn Project.rgb(p: Project, key: str) -> Option<u32> {
+    if p.has("color", key) { return color_value(p.assets[p.asset(key) ?? 0].data) }
+    color_value(key)
+}
+
+pub fn Project.accent_rgb(p: Project) -> u32 {
+    let key = p.menu.accent_color
+    let fallback = COLORS[p.menu.accent]
+    if p.asset(key) is .Some(i) { return color_value(p.assets[i].data) ?? fallback }
+    color_value(key) ?? fallback
+}
+
+pub fn Asset.valid(a: Asset) -> bool {
+    // Older projects use single-part ids.
+    if !(identifier(a.id) || asset_id(a.id)) || a.name != plain(a.name, 42) { return false }
+    if a.kind == "color" { return asset_id(a.id) && color_value(a.data).is_some() }
+    if includes(["art", "expression", "texture"], a.kind) { return valid_image(a.data) }
+    if a.data.len() > 8000000 { return false }
+    let supported = match a.kind {
+        "audio" => a.data.starts_with("data:audio/mpeg;base64,") || a.data.starts_with("data:audio/wav;base64,") || a.data.starts_with("data:audio/ogg;base64,")
+        "video" => a.data.starts_with("data:video/mp4;base64,") || a.data.starts_with("data:video/webm;base64,")
+        "gif" => a.data.starts_with("data:image/gif;base64,")
+        _ => false
+    }
+    supported && valid_payload(a.data)
+}
+
+priv fn Project.valid_template(p: Project, id: str, screen: str) -> bool {
+    if id.is_empty() { return true }
+    if p.template(id) is .Some(i) { return p.templates[i].screen == screen }
+    false
+}
+
+pub fn Project.source_ok(p: Project, kind: str, id: str) -> bool {
+    if id.is_empty() { return true }
+    match kind {
+        "button" => p.button(id).is_some()
+        "expression" => p.has("expression", id)
+        "art" => p.has("art", id)
+        "panel" => p.has("texture", id)
+        "audio" => p.has("audio", id)
+        "dialogue" | "choices" | "menu" => p.button(id).is_some()
+        _ => false
+    }
+}
+
+pub fn Binding.value_kind(b: Binding) -> str {
+    match b.action { "sound" | "music" => "audio", "pose" => "expression", "scene" => "art", "goto" => "line", "set" => "flags", "link" => "link", _ => "" }
+}
+
+pub fn action_allowed(on: str, action: str) -> bool {
+    on == "click" || !includes(["goto", "next", "back", "start", "menu", "save", "load", "log", "auto", "hide", "mute", "link"], action)
+}
+
+priv fn Project.valid_binding(p: Project, b: Binding) -> bool {
+    if !includes(TRIGGERS, b.on) || !includes(ACTIONS_UI, b.action) || b.when != plain(b.when, 64) { return false }
+    if !b.target.is_empty() {
+        if b.on == "click" || b.on == "hover" {
+            if p.button(b.target).is_none() && !includes(CONTROLS, b.target) { return false }
+        } else if b.on == "menu" || p.index(b.target).is_none() { return false }
+    }
+    let kind = b.value_kind()
+    if !action_allowed(b.on, b.action) { return false }
+    if b.value.is_empty() { return true }
+    if kind == "line" { return p.index(b.value).is_some() }
+    if kind == "flags" { return b.value == plain(b.value, 64) }
+    if kind == "link" { return b.value.starts_with("https://") && b.value == plain(b.value, 200) }
+    p.source_ok(kind, b.value)
+}
+
+pub fn Project.valid_design(p: Project) -> bool {
+    if p.assets.len() > 64 || p.buttons.len() > 64 || p.templates.len() > 32 || p.events.len() > 256 { return false }
+    let color = p.menu.accent_color
+    if !color.is_empty() && color_value(color).is_none() && !p.has("color", color) { return false }
+    if !p.menu.background.is_empty() && !p.has("art", p.menu.background) { return false }
+    if !p.valid_template(p.base, "story") || !p.valid_template(p.menu.layout, "menu") || !p.source_ok("button", p.skin) { return false }
+    for i in 0..p.assets.len() {
+        let a = p.assets[i]
+        if !a.ambience.is_empty() && (a.kind != "art" || !p.has("audio", a.ambience)) { return false }
+        if !a.valid() || (p.asset(a.id) ?? 64) != i { return false }
+    }
+    for i in 0..p.buttons.len() {
+        let b = p.buttons[i]
+        if !identifier(b.id) || (p.button(b.id) ?? 64) != i || includes(CONTROLS, b.id) || b.slice > 256 || b.label != plain(b.label, 40) || b.when != plain(b.when, 64) { return false }
+        if !b.ink.is_empty() && p.rgb(b.ink).is_none() { return false }
+        if !p.source_ok("panel", b.normal) || !p.source_ok("panel", b.hover) || !p.source_ok("panel", b.pressed) || !p.source_ok("panel", b.disabled) { return false }
+    }
+    for i in 0..p.templates.len() {
+        let t = p.templates[i]
+        if !identifier(t.id) || (p.template(t.id) ?? 32) != i || t.name != plain(t.name, 42) || t.layers.len() > 48 { return false }
+        if t.screen != "story" && t.screen != "menu" { return false }
+        for l in t.layers {
+            if t.screen == "story" && !includes(STORY_LAYERS, l.kind) { return false }
+            if t.screen == "menu" && !includes(MENU_LAYERS, l.kind) { return false }
+            if l.w == 0 || l.h == 0 || l.w > 100 || l.h > 100 || l.x > 100 - l.w || l.y > 100 - l.h { return false }
+            if !l.ink.is_empty() && p.rgb(l.ink).is_none() { return false }
+            if !p.source_ok(l.kind, l.source) || l.text != plain(l.text, 80) || l.when != plain(l.when, 64) { return false }
+        }
+    }
+    for b in p.events { if !p.valid_binding(b) { return false } }
+    for c in p.menu.choices { if !p.source_ok("button", c.button) { return false } }
+    for l in p.screens {
+        if !p.valid_template(l.layout, "story") { return false }
+        for r in l.choices { if !p.source_ok("button", r.button) { return false } }
+    }
+    true
+}
+
+// A local binding replaces the matching default (e.g. click sound), not unrelated actions.
+pub fn Project.handlers(p: Project, on: str, target: str, run: Run) -> Vec<Binding> {
+    let active: Vec<Binding> = []
+    let local: Vec<str> = []
+    for b in p.events {
+        if b.value.is_empty() && !b.value_kind().is_empty() { continue }
+        if b.on != on || (!b.target.is_empty() && b.target != target) || !run.matches(b.when) { continue }
+        if !b.target.is_empty() { local.push(b.action.clone()) }
+        active.push(b.clone())
+    }
+    [b.clone() for b in active if !b.target.is_empty() || !local.contains(b.action)]
+}
+
+// A layout with its own save, load and menu buttons replaces the default bar.
+pub fn Project.has_controls(p: Project, t: Template) -> bool {
+    for action in ["save", "load", "menu"] {
+        let found = false
+        for l in t.layers {
+            if l.kind != "button" { continue }
+            for b in p.events { if b.on == "click" && b.target == l.source && b.action == action { found = true } }
+        }
+        if !found { return false }
+    }
+    true
+}
+
+pub fn Project.next_id(p: Project, kind: str) -> str {
+    let n = 1u64
+    while p.asset("$kind-$n").is_some() || p.button("$kind-$n").is_some() || p.template("$kind-$n").is_some() { n += 1 }
+    "$kind-$n"
+}
+
+pub fn Project.poses(p: Project) -> Vec<str> {
+    // Index 0 stands for no expression.
+    let ids: Vec<str> = [""]
+    for a in p.assets { if a.kind == "expression" { ids.push(a.id.clone()) } }
+    ids
+}
+
+pub fn Project.button_for(p: Project, requested: str, layout: Option<u64>, kind: str, run: Run) -> str {
+    if !requested.is_empty() { return requested.clone() }
+    if layout is .Some(i) {
+        for l in p.templates[i].layers {
+            if l.kind != kind || !run.matches(l.when) { continue }
+            if !l.source.is_empty() { return l.source.clone() }
+            break
+        }
+    }
+    p.skin.clone()
+}

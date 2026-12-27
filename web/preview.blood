@@ -1,0 +1,84 @@
+namespace ketsu
+
+pub const MEDIA: u32 = 55
+
+// Only the visible asset owns a player. Neither playback nor seeking edits the project.
+pub struct Player {
+    pub source: str = ""
+    pub bounds: str = ""
+    pub track: nako.ui.Spot = nako.ui.Spot {}
+    pub time: f32 = 0.0
+    pub duration: f32 = 0.0
+    pub playing: bool = false
+    pub failed: bool = false
+    pub shown: bool = false
+}
+
+pub fn App.close_player(mut s: App) {
+    if s.player.source.is_empty() { return }
+    s.player = Player {}
+    s.asks.push(nako.web.Ask { kind: "preview" })
+}
+
+pub fn App.playback(mut s: App, action: str, part: f32) {
+    if s.player.source.is_empty() || s.player.failed { return }
+    let op = if action == "toggle" { if s.player.playing { "pause" } else { "play" } } else { action.clone() }
+    s.asks.push(nako.web.Ask { kind: "transport", at: op, body: "$part" })
+}
+
+pub fn Player.update(mut p: Player, time: f32, duration: f32, state: str) -> bool {
+    if p.source.is_empty() || p.failed { return false }
+    p.playing = state == "playing"
+    p.failed = state == "error"
+    p.time = time
+    p.duration = duration
+    true
+}
+
+priv fn stamp(seconds: f32) -> str {
+    let total = seconds.to_u64()
+    let ss = total % 60
+    if ss < 10 { "${total / 60}:0$ss" } else { "${total / 60}:$ss" }
+}
+
+pub fn App.media_preview(mut s: App, mut col: nako.ui.Column, kind: str, source: str, h: f32, view: nako.ui.Spot) {
+    let visual = kind != "audio"
+    let area = if visual { col.next(h) } else { nako.ui.Spot {} }
+    if visual { s.paper.block(area, CANVAS, 0.0) }
+    let changed = s.player.source != source
+    if changed { s.player = Player { source: source.clone() } }
+    let bounds = if !visual || s.picker.is_some() || s.player.failed { "" } else { "${area.x} ${area.y} ${area.w} ${area.h} ${view.y} ${view.y + view.h}" }
+    if changed || s.player.bounds != bounds {
+        s.player.bounds = bounds.clone()
+        s.asks.push(nako.web.Ask { kind: "preview", method: kind.clone(), at: source.clone(), body: bounds, tag: "$MEDIA" })
+    }
+    s.player.shown = true
+    if s.player.failed {
+        s.paper.write(if visual { area } else { col.next(38.0) }, "Can’t preview this file in this browser.", nako.ui.Type { size: 16.0, align: .Center, ink: if visual { 0xffffff } else { nako.ui.RED } })
+        return
+    }
+    if kind == "gif" { return }
+    let playing = s.player.playing
+    let label = if playing { "Pause" } else { "Play" }
+    let name = if visual { "$label video" } else { "$label sound" }
+    let icon = if playing { "M8 4v16M16 4v16" } else { PLAY }
+    let row = nako.ui.Row { at: col.next(38.0) }
+    let small = row.at.w < 360.0
+    s.paper.button_named(row.next(if small { 40.0 } else { 92.0 }), nako.ui.Button { label: if small { "" } else { label }, icon, kind: .Main }, name, .Design { op: "toggle" })
+    s.paper.button_named(row.next(40.0), nako.ui.Button { label: "", icon: "M5 5h14v14H5z" }, "Stop preview", .Design { op: "stop" })
+    let time = "${stamp(s.player.time)} / ${stamp(s.player.duration)}"
+    s.paper.write(row.last(s.paper.width(time, nako.ui.Type { size: 14.0 }) + 4.0), time, nako.ui.Type { size: 14.0, align: .Right })
+    let track = row.rest().middle(row.rest().w, 24.0)
+    if !s.paper.is_still && s.paper.holds(track) && s.player.duration > 0.0 { s.player.track = track }
+}
+
+pub fn Player.seek_bar(p: Player, mut v: ui.View<Msg>) {
+    let at = p.track
+    let look = nako.ui.Slider {
+        track: .Some(ui.Color.from_rgb(0x97969b, 1.0)), fill: .Some(ui.Color.from_rgb(SELECTION, 1.0)),
+        knob: .Some(ui.Color.from_rgb(0xffffff, 1.0)), edge: .Some(ui.Color.from_rgb(KEY_INK, 1.0))
+    }
+    v.row("playback", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: at.x, top: at.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        nako.ui.slider(mut v, "position", "Seek", at.w, p.time / p.duration, look) { part, _ => Msg.Seek { part } }
+    }
+}

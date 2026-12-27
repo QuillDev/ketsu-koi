@@ -1,0 +1,27 @@
+namespace ketsu.engine
+
+test "a saved menu keeps each button's message when reordered and renamed" {
+    let menu = Menu {}
+    menu.write("button1", "Play again")
+    menu.write("response1", "Another winter.")
+    menu.choices.swap(0, 1)
+    let p = Project { menu, ..Project.new() }
+    let loaded = (Project.read(p.export()) ?? Project.new()).menu
+    assert loaded.choices[0].name(0) == "Play again"
+    assert loaded.pick(0) == "Another winter."
+}
+
+test "a saved accent follows its palette color until replaced by a one-off color" {
+    let p = Project.new()
+    p.assets = [Asset { id: "color.sky.dawn", name: "Dawn", kind: "color", data: "#78D7F0" }]
+    p.menu.accent_color = "color.sky.dawn"
+    let saved = Project.read(p.export()) ?? Project.new()
+    assert saved.accent_rgb() == 0x78d7f0u32
+    saved.assets[0].data = "#123456"
+    assert saved.accent_rgb() == 0x123456u32
+    saved.assets = []
+    assert Project.read(saved.export()).is_none()
+    saved.menu.accent_color = "#000000"
+    let custom = Project.read(saved.export()) ?? Project.new()
+    assert custom.accent_rgb() == 0u32
+}

@@ -1,0 +1,76 @@
+namespace ketsu.engine
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Choice {
+    pub label: str
+    @std.Json(omit_empty) pub button: str = ""
+    pub response: str
+    pub action: str = "message"
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Menu {
+    pub title: str = "Ketsu Koi"
+    pub subtitle: str = "Blood Love"
+    @std.Json(omit_empty) pub layout: str = ""
+    // CUSTOM shows the embedded image. Other values are the plain backdrop.
+    pub backdrop: u64 = 0
+    @std.Json(omit_empty) pub background: str = ""
+    pub accent: u64 = 0
+    // Empty keeps the original preset index. Otherwise use #RRGGBB or a palette asset id.
+    @std.Json(omit_empty) pub accent_color: str = ""
+    pub choices: Vec<Choice> = [
+        Choice { label: "New Game", action: "start", response: "The night we met, the moon was red." }
+        Choice { label: "Continue", action: "load", response: "No saved games yet." }
+        Choice { label: "Credits", response: "Made with Ketsu Koi." }
+    ]
+}
+
+pub const LIMIT: u64 = 6
+pub const COLORS: [u32; 5] = [0xe31b3b, 0xffa5cd, 0xffca78, 0x9ae5ec, 0xcdb3ff]
+pub const CUSTOM: u64 = 3
+
+// The browser kit reserves four private-use characters at the start of a run for drawing commands.
+pub fn plain(value: str, limit: u64) -> str {
+    let out = ""
+    let n = 0u64
+    for c in value.chars() {
+        if c < 32 || (c >= 0xe000 && c <= 0xe003) { continue }
+        if n == limit { break }
+        std.text.push_char(mut out, c)
+        n += 1
+    }
+    out
+}
+
+pub fn Menu.write(mut menu: Menu, key: str, text: str) {
+    if key == "title" { menu.title = plain(text, 36); return }
+    if key == "subtitle" { menu.subtitle = plain(text, 48); return }
+    for i in 0..menu.choices.len() {
+        if key == "button$i" { menu.choices[i].label = plain(text, 24); return }
+        if key == "response$i" { menu.choices[i].response = plain(text, 120); return }
+    }
+}
+
+pub fn Menu.valid(own: Menu) -> bool {
+    if own.choices.is_empty() || own.choices.len() > LIMIT || own.backdrop > CUSTOM || own.accent >= COLORS.len() { return false }
+    if plain(own.title, 36) != own.title || plain(own.subtitle, 48) != own.subtitle { return false }
+    for one in own.choices {
+        if one.action != "start" && one.action != "load" && one.action != "message" { return false }
+        if plain(one.label, 24) != one.label || plain(one.response, 120) != one.response { return false }
+    }
+    true
+}
+
+pub fn Choice.name(one: Choice, index: u64) -> str {
+    let label = one.label.trim()
+    if label.is_empty() { "Button ${index + 1}" } else { label }
+}
+
+pub fn Menu.pick(menu: Menu, index: u64) -> str {
+    let one = menu.choices[index]
+    let response = one.response.trim()
+    if response.is_empty() { one.name(index) } else { response }
+}

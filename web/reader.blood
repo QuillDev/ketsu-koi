@@ -1,0 +1,233 @@
+namespace ketsu
+
+pub const TICK: u32 = 50
+@derive(Copy)
+pub enum Control { Read, Back, Hide, Mute, Auto, Log, Close }
+
+// How the player is reading, as opposed to where the story is.
+pub struct Reader {
+    pub log: bool = false
+    pub auto: bool = false
+    pub hidden: bool = false
+    pub sound: bool = true
+    pub ambience: str = ""
+    pub now: f32 = 0.0
+    pub last: f32 = 0.0
+    pub since: f32 = 0.0
+    pub face: Expression = Expression {}
+    pub revealed: bool = false
+    pub wait: f32 = 0.0
+}
+
+pub fn App.silence(mut s: App) {
+    s.reader.ambience = ""
+    for tag in ["ambience", "fx", "type", "music"] { s.asks.push(nako.web.Ask { kind: "audio", tag: tag.clone() }) }
+}
+
+// The sound belongs to the location, not the line. Keep it rolling through
+// dialogue, detours and changes of light that share the same ambience.
+pub fn App.ambience(mut s: App) {
+    let .Some(run) = s.run else { return }
+    if !s.reader.sound { return }
+    let id = if s.project.asset(run.scene) is .Some(i) { s.project.assets[i].ambience.clone() } else { "" }
+    if s.reader.ambience == id { return }
+    s.reader.ambience = id.clone()
+    let at = if id.is_empty() { "" } else { s.asset_key(id) }
+    s.asks.push(nako.web.Ask { kind: "audio", tag: "ambience", at, body: "loop" })
+}
+
+pub fn App.schedule(mut s: App) {
+    if s.ticking || s.still_frame { return }
+    if s.reduced && !s.reader.auto {
+        let .Some(run) = s.run else { return }
+        let .Some(i) = s.project.index(run.line) else { return }
+        if s.project.screens[i].next_alarm(run.elapsed_ms).is_none() { return }
+    }
+    s.ticking = true
+    let fading = !s.slots && !s.reader.log && (s.reader.face.changing(s.reader.now) || s.events.fade > 0.0)
+    let delay = if s.reduced { "125" } else if fading { "16" } else { "48" }
+    s.asks.push(nako.web.Ask { kind: "timer", tag: "$TICK", body: delay })
+}
+
+pub fn App.enter(mut s: App) {
+    let .Some(run) = s.run else { return }
+    let .Some(i) = s.project.index(run.line) else { return }
+    let line = s.project.screens[i].clone()
+    s.reader.log = false
+    s.reader.hidden = false
+    s.reader.since = s.reader.now
+    s.reader.last = 0.0
+    s.reader.wait = 0.0
+    s.events.fade = 0.0
+    let custom = s.project.layout_for(i).is_some()
+    let typing = custom || !s.project.handlers("type", line.id, run).is_empty()
+    s.reader.revealed = s.reduced || !typing
+    s.events.spoken = 0
+    s.events.over = .None
+    s.selected = 0
+    if line.kind == "dialogue" { s.asks.push(nako.web.Ask { kind: "say", body: "${line.speaker}: ${line.text.replace("*", "")}" }) }
+    s.ambience()
+    if custom || s.reader.auto || !line.pose.is_empty() || !s.project.events.is_empty() || !line.triggers.is_empty() { s.schedule() }
+}
+
+pub fn App.visible_routes(s: App, i: u64) -> Vec<u64> {
+    let routes = s.project.screens[i].choices
+    if s.run is .Some(run) { return [j for j in 0..routes.len() if run.allows(routes[j])] }
+    [j for j in 0..routes.len()]
+}
+
+// Reveal whole code points and pause at punctuation, without changing the final word breaks.
+pub fn App.spoken(s: App, text: str) -> u64 {
+    if s.reader.revealed || s.editing { return text.len() }
+    let elapsed = s.reader.now - s.reader.since
+    let n = 0u64
+    for c in text.chars() {
+        if elapsed < 0.0 { break }
+        n += std.text.decode_char(text, n).len
+        elapsed -= match c { '.' | '?' | '!' | '…' => 0.168, ',' => 0.098, ' ' => 0.022, _ => 0.031 }
+    }
+    n
+}
+
+pub fn App.tick(mut s: App, ms: f32) -> bool {
+    s.ticking = false
+    let .Some(run) = s.run else { return false }
+    let .Some(i) = s.project.index(run.line) else { return false }
+    let alarm = s.project.screens[i].next_alarm(run.elapsed_ms)
+    if alarm.is_none() && s.events.fade == 0.0 && !s.reader.auto && s.project.layout_for(i).is_none() && s.project.screens[i].pose.is_empty() && run.pose.is_empty() && s.reader.revealed { return false }
+    let dt = if s.reader.last == 0.0 { 0.0f32 } else { std.f32.clamp((ms - s.reader.last) * 0.001, 0.0, 0.25) }
+    s.reader.last = ms
+    s.schedule()
+    if s.slots || s.reader.log || s.confirm { return false }
+    s.reader.now += dt
+    if s.reader.now - s.events.fade_at >= s.events.fade { s.events.fade = 0.0 }
+    if alarm is .Some(due) {
+        let delta = due - run.elapsed_ms
+        let passed = (dt * 1000.0).to_u64()
+        if passed >= delta { s.step("wait:$delta"); return true }
+        if std.mem.take(mut s.run) is .Some(current) {
+            current.elapsed_ms += passed
+            s.run = .Some(current)
+        }
+    }
+    let line = s.project.screens[i].clone()
+    let phrase = line.text.replace("*", "")
+    if !s.reader.hidden && !s.reader.revealed && !s.project.events.is_empty() {
+        let end = s.spoken(phrase)
+        if end > s.events.spoken { s.events.spoken = end; let _ = s.fire("type", line.id) }
+        if end == phrase.len() { s.reader.revealed = true }
+    }
+    if !s.reader.auto || s.reader.hidden { return !s.reduced }
+    let shown = s.visible_routes(i)
+    if shown.len() != 1 || !line.choices[shown[0]].label.is_empty() { return !s.reduced }
+    if s.spoken(phrase) == phrase.len() {
+        s.reader.wait += dt
+        if s.reader.wait >= 1.35 + line.text.len().to_f32() * 0.014 { s.play(.Advance { index: shown[0] }); return true }
+    }
+    !s.reduced
+}
+
+pub fn App.control(mut s: App, key: Control) {
+    s.notice = ""
+    match key {
+        .Mute => {
+            s.reader.sound = !s.reader.sound
+            if s.reader.sound {
+                s.ambience()
+                let score = std.mem.replace(mut s.events.score, "")
+                s.audio_asset("music", score)
+            } else { s.silence() }
+        }
+        .Hide => s.reader.hidden = !s.reader.hidden
+        .Auto => { s.reader.auto = !s.reader.auto; s.reader.wait = 0.0; s.schedule() }
+        .Log => { s.reader.log = true; s.scroll.set("journal", nako.ui.Offset { y: 1000000.0 }) }
+        .Close => { s.reader.log = false; s.reader.wait = 0.0 }
+        .Back => {
+            let .Some(active) = s.run else { return }
+            let run = active.clone()
+            if run.back(s.project) { s.run = .Some(run); s.enter() }
+        }
+        .Read => {
+            if s.reader.hidden { s.reader.hidden = false; return }
+            let .Some(run) = s.run else { return }
+            let .Some(i) = s.project.index(run.line) else { return }
+            let text = s.project.screens[i].text.replace("*", "")
+            if s.spoken(text) < text.len() { s.reader.revealed = true; return }
+            let options = s.visible_routes(i)
+            if options.is_empty() { s.play(.Home) }
+            else if options.len() == 1 && s.project.screens[i].choices[options[0]].label.is_empty() { s.play(.Advance { index: options[0] }) }
+        }
+    }
+}
+
+// Arrows and numbers work wherever a layout lists its choices.
+pub fn App.reader_key(mut s: App, key: str, on: str) -> bool {
+    if s.reader.log {
+        if key == "Escape" { s.control(.Close); return true }
+        return s.scroll.key(0.0, 0.0, key, false)
+    }
+    if s.reader.hidden {
+        if key != "Escape" && key != "Enter" && key != " " { return false }
+        s.control(.Hide)
+        return true
+    }
+    if key == "Escape" { s.play(.Home); return true }
+    let .Some(run) = s.run else { return false }
+    let .Some(i) = s.project.index(run.line) else { return false }
+    if (s.project.screens[i].kind == "canvas" || s.project.layout_for(i).is_some()) && s.rows.is_empty() { return false }
+    let options = s.visible_routes(i)
+    let count = options.len()
+    if (key == " " || key == "Enter") && on.is_empty() {
+        let text = s.project.screens[i].text.replace("*", "")
+        if s.spoken(text) < text.len() || count == 0 { s.control(.Read) }
+        else if count == 1 || !s.rows.is_empty() { s.act(.Advance { index: options[s.selected % count] }) }
+        return true
+    }
+    if count == 0 || s.rows.is_empty() { return false }
+    if key == "ArrowDown" || key == "ArrowUp" {
+        s.asks.push(nako.web.Ask { kind: "blur" })
+        s.selected = (s.selected + (if key == "ArrowDown" { 1 } else { count - 1 })) % count
+        return true
+    }
+    for j in 0..count { if key == "${j + 1}" { s.act(.Advance { index: options[j] }); return true } }
+    false
+}
+
+priv fn journal_line(mut rows: Vec<str>, p: ketsu.engine.Project, id: str, answer: str) {
+    let .Some(i) = p.index(id) else { return }
+    if !answer.is_empty() { rows.push("> $answer") }
+    let line = p.screens[i]
+    if line.text.is_empty() { return }
+    let text = line.text.replace("*", "")
+    rows.push(if line.speaker.is_empty() { text } else { "${line.speaker}: $text" })
+}
+
+pub fn App.journal(mut s: App, view: nako.ui.Spot) {
+    let .Some(run) = s.run else { return }
+    s.paper.open(view)
+    s.paper.shade(view, 0x090b15, 0.78)
+    let rows: Vec<str> = []
+    for visit in run.history { journal_line(mut rows, s.project, visit.line, visit.answer) }
+    journal_line(mut rows, s.project, run.line, run.answer)
+    let area = view.middle(std.f32.min(560.0, view.w - 28.0), std.f32.min(620.0, view.h - 28.0))
+    s.paper.picture(area, PANEL, "")
+    let col = nako.ui.Column { at: inset(area, 22.0), gap: 12.0 }
+    let head = nako.ui.Row { at: col.next(40.0) }
+    s.paper.open(view)
+    s.paper.button(head.last(84.0), nako.ui.Button { label: "Close", size: 13.0 }, .Control { key: .Close })
+    s.print_at(head.rest(), "Log", 36.0, 0xffffff)
+    let at = col.rest()
+    let width = at.w - 20.0
+    let look = nako.ui.Type { size: 16.0, ink: 0xffffff }
+    let height = 0.0f32
+    for row in rows { height += 12.0 + 22.0 * s.text.lines(row, look.face, look.size, width).len().to_f32() }
+    let offset = s.scroll.area("journal", at, at.w, height)
+    let y = at.y - offset.y
+    s.paper.open(at)
+    for row in rows {
+        if y >= at.y + at.h { break }
+        look.ink = if row.starts_with(">") { s.game_accent() } else { 0xffffff }
+        y += s.paper.paragraph(at.x, y, width, row, look, 22.0) + 12.0
+    }
+    s.paper.scroll_bars(s.window, s.scroll)
+}

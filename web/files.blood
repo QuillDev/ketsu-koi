@@ -1,0 +1,173 @@
+namespace ketsu
+
+priv const FILE: u32 = 40
+priv const DECODED: u32 = 41
+priv const SLOTS: u32 = 42
+priv const FAILED: u32 = 43
+priv const IMPORT: u32 = 45
+priv const CAPTURE: u32 = 54
+priv const SAVE_FAILED: u32 = 46
+
+pub fn image_limits() -> str { "20000000 1920 ${ketsu.engine.MAX_IMAGE}" }
+
+// The project id owns the player's saves. Renaming the package must not change it.
+pub fn App.export_name(s: App) -> str {
+    let name = ""
+    for c in s.project.menu.title.trim().chars() {
+        if c < 32 || c == 127 || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' { continue }
+        std.text.push_char(mut name, c)
+    }
+    if name.trim().is_empty() { return "game.ketsukoi" }
+    "${name.trim()}.ketsukoi"
+}
+
+pub fn App.open_file(mut s: App) {
+    s.asks.push(nako.web.Ask { kind: "open", tag: "$IMPORT", at: ".ketsukoi,.json", body: "${ketsu.engine.MAX_PROJECT} 0 0" })
+}
+
+// Editing one line leaves every other snapshot reusable. Project-wide edits
+// (including shared assets and layouts) invalidate all of them.
+pub fn App.persist_line(mut s: App) {
+    s.revision += 1
+    if !s.previews.is_empty() { s.previews[s.line] = s.revision }
+    s.store_draft()
+}
+
+pub fn App.persist(mut s: App) {
+    s.revision += 1
+    s.previews.clear()
+    s.store_draft()
+}
+
+pub fn App.store_draft(mut s: App) {
+    s.has_draft = true
+    s.asks.push(nako.web.Ask { kind: "store", tag: "$FAILED", at: "view", body: std.json.encode(s.project) })
+}
+
+pub fn App.store_saves(mut s: App) {
+    s.asks.push(nako.web.Ask { kind: "store", tag: "$SAVE_FAILED", at: "slots-${s.project.id}", body: std.json.encode(s.saves) })
+}
+
+priv fn App.install(mut s: App, move project: ketsu.engine.Project, importing: bool) {
+    s.fetching = false
+    s.project = move project
+    s.revision += 1
+    s.previews.clear()
+    s.file = Upload {}
+    s.studio = Studio {}
+    s.refresh_assets()
+    s.saves = ketsu.engine.Saves {}
+    s.asks.push(nako.web.Ask { kind: "read", tag: "$SLOTS", at: "slots-${s.project.id}" })
+    s.home()
+    s.editing = false
+    s.story = false
+    s.map = StoryMap {}
+    s.line = 0
+    s.expanded = .None
+    s.route = .None; s.trigger = .None
+    s.picker = .None
+    s.scroll = nako.ui.Scrolls {}
+    s.draft = .None
+    // A dropped project is playable immediately. Never overwrite an existing draft to do it.
+    s.imported = importing
+    let _ = s.fire("menu", "")
+}
+
+// A packaged game's editor link has its own browser draft, separate from the playable copy.
+priv fn App.open_game(mut s: App) {
+    if s.workshop {
+        s.act(.Edit)
+        s.inspect_screen(.Some(0))
+    } else { s.play(.Start) }
+}
+
+priv fn App.receive(mut s: App, text: str, importing: bool) {
+    let incoming = ketsu.engine.Project.read(text) ?? {
+        let .Some(old) = ketsu.engine.Project.legacy(text) else {
+            s.notice = "Invalid project. Check the format and screen links."
+            return
+        }
+        ketsu.engine.Project { id: s.seed.clone(), ..old }
+    }
+    if incoming.image.is_empty() {
+        s.image = ""
+        s.install(move incoming, importing)
+        return
+    }
+    s.asks.push(nako.web.Ask { kind: "decode", tag: "$DECODED", body: std.text.join(incoming.image, "") })
+    s.pending = .Some(incoming)
+    s.opening = importing
+}
+
+pub fn App.file_event(mut s: App, kind: u32, a: f32, b: f32, text: str) -> bool {
+    match kind {
+        // The offline capture host supplies an already replayed run. Freeze
+        // clocks, not the renderer, so a short-lived screen can be inspected.
+        CAPTURE => {
+            let run = std.json.decode<ketsu.engine.Run>(text) catch { std.json.Bad { .. } => return false }
+            if s.pending.is_some() || !s.has_draft || s.project.index(run.line).is_none() || !s.notice.is_empty() { return false }
+            s.still_frame = true
+            s.reduced = true
+            s.reader.sound = false
+            s.run = .Some(run)
+            s.enter()
+        }
+        nako.web.SEED => {
+            s.seed = text.clone()
+            if !s.has_draft || s.project.id.is_empty() { s.project.id = text.clone() }
+            s.asks.push(nako.web.Ask { kind: "drop", tag: "$FILE", at: "${ketsu.engine.MAX_PROJECT}", body: image_limits() })
+        }
+        // Only pages packaged with a game send an address: its file, then "edit" for the workshop.
+        nako.web.ADDRESS => {
+            let game = text.split("\n")
+            s.workshop = game.len() > 1 && game[1] == "edit"
+            if !s.has_draft {
+                s.fetching = true
+                s.asks.push(nako.web.Ask { kind: "fetch", tag: "game", method: "GET", at: game[0].clone() })
+            } else if s.pending.is_none() { s.open_game() }
+        }
+        nako.web.REPLY if s.fetching && text.starts_with("game\n") => {
+            s.fetching = false
+            let .Some(p) = ketsu.engine.Project.read(text[5..text.len()]) else {
+                s.notice = "Couldn’t load the game. Refresh to try again."
+                return true
+            }
+            s.install(move p, false)
+            s.open_game()
+        }
+        nako.web.REMEMBERED => { s.has_draft = true; s.receive(text, false) }
+        UPLOADED => s.uploaded(text)
+        SLOTS => { s.saves = std.json.decode<ketsu.engine.Saves>(text) ?? ketsu.engine.Saves {} }
+        SAVE_FAILED => { s.notice = "Storage full. Couldn’t save progress." }
+        FAILED => { s.notice = "Browser storage full. Export your project before leaving." }
+        FILE | IMPORT | DECODED => {
+            if kind != DECODED { s.pending = .None }
+            if a < 0.0 || kind == IMPORT && a > 0.0 {
+                s.pending = .None
+                s.notice = if kind == IMPORT { "Choose a .ketsukoi project." } else { "Couldn’t read file. Try a smaller PNG, JPG or WebP." }
+            } else if a == 0.0 {
+                s.receive(text, true)
+            } else {
+                let pair = text.split_once("\n") catch { NotFound { .. } => return false }
+                if kind == DECODED {
+                    let .Some(p) = std.mem.take(mut s.pending) else { return false }
+                    s.install(move p, s.opening)
+                    if s.workshop && !s.opening { s.open_game() }
+                } else {
+                    if !ketsu.engine.valid_image(pair.after) { s.notice = "Couldn’t load that image."; return true }
+                    if s.project.export().len() + pair.after.len() > ketsu.engine.MAX_PROJECT - 500000 {
+                        s.notice = "Project is full. Remove an asset first."
+                        return true
+                    }
+                    s.project.embed(pair.after)
+                    s.notice = ""
+                    if !s.imported { s.persist() }
+                }
+                s.image = pair.before.clone()
+                s.ratio = a / b
+            }
+        }
+        _ => return false
+    }
+    true
+}

@@ -1,0 +1,53 @@
+namespace ketsu
+
+pub const KEY_INK: u32 = 0x14141a
+pub const KEY_FACE: str = "slice:27:choice.png"
+pub const KEY_HOVER: str = "slice:27:choice-hot.png"
+pub const KEY_DOWN: str = "slice:27:choice-down.png"
+pub const SELECTION: u32 = 0xac1031
+pub const PANEL: str = "slice:20:caption.png"
+pub const CANVAS: u32 = 0x26272c
+
+pub fn App.pixel_skin(s: App, move font: nako.ui.ButtonFont) -> nako.ui.ControlSkin {
+    nako.ui.ControlSkin {
+        normal: KEY_FACE, hover: if s.events.held { KEY_DOWN } else { KEY_HOVER },
+        active: "slice:27:key-primary.png", radius: 0.0,
+        font: .Some(font),
+        field_fill: 0xffffff, field_shadow: 0xaaaab0
+    }
+}
+
+// The project's accent belongs to the game, not the tools around it.
+pub fn App.workspace(mut s: App) {
+    s.paper.theme = nako.ui.Theme {
+        paper: 0xd9d8d4, ink: KEY_INK, grey: 0x414247, pale: 0x45464d, line: KEY_INK,
+        fill: 0xc4c4c7, hover: 0xf1f1f3, accent: SELECTION
+    }
+    s.paper.skin = .Some(s.pixel_skin(nako.ui.ButtonFont { size: 14.0, face: nako.ui.REGULAR, lift: 0.07 }))
+}
+
+pub fn App.tabs(mut s: App, at: nako.ui.Spot, group: nako.ui.Segments, messages: [Msg]) {
+    let skin = s.paper.skin.clone() ?? nako.ui.ControlSkin {}
+    let tabs = nako.ui.ControlSkin { active: "slice:27:key-selected.png", ..skin }
+    let original = std.mem.replace(mut s.paper.skin, .Some(move tabs))
+    s.paper.segments(at, group, messages)
+    s.paper.skin = move original
+}
+
+pub fn title(mut p: nako.ui.Paper<Msg>, at: nako.ui.Spot, label: str) {
+    p.write(at, label, nako.ui.Type { size: 14.0 })
+}
+
+pub fn section(mut p: nako.ui.Paper<Msg>, at: nako.ui.Spot, label: str) {
+    p.write(at, label, nako.ui.Type { size: 21.0 })
+}
+
+pub fn App.dropdown(mut s: App, at: nako.ui.Spot, label: str, text: str, move msg: Msg) {
+    let open = match msg {
+        .List { target } => s.picker == .Some(target)
+        .Choose { field, .. } => s.picker == .Some(DESIGN) && field == s.studio.field
+        _ => false
+    }
+    if open { s.anchor = at }
+    s.paper.dropdown(at, nako.ui.Dropdown { label: label.clone(), text: text.clone(), is_open: open }, move msg)
+}

@@ -1,0 +1,117 @@
+namespace ketsu
+
+pub const UPLOADED: u32 = 53
+
+pub fn App.asset_key(s: App, id: str) -> str {
+    "asset-${s.generation}-$id"
+}
+
+pub struct Upload {
+    pub kind: str = ""
+    pub replacing: str = ""
+    pub use_on_menu: bool = false
+    pub id: str = ""
+    pub name: str = ""
+    pub data: str = ""
+}
+
+pub fn App.upload(mut s: App, move file: Upload) {
+    s.file = move file
+    let (at, body) = match s.file.kind {
+        "audio" => ("audio/mpeg,audio/wav,audio/ogg", "5999900 0 0")
+        "video" => ("video/mp4,video/webm", "5999900 0 0")
+        "gif" => ("image/gif", "5999900 4096 0")
+        "art" => ("image/png,image/webp,image/jpeg", "${image_limits()} 1349900 4096")
+        _ => ("image/png,image/webp,image/jpeg", "1349900 4096 0")
+    }
+    s.asks.push(nako.web.Ask { kind: "upload", tag: "$UPLOADED", at, body })
+}
+
+priv fn suggested_id(p: ketsu.engine.Project, kind: str, name: str) -> str {
+    let slug = ""
+    for c in nako.ui.lower_case(name).chars() {
+        if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' { std.text.push_char(mut slug, c) }
+        else if !slug.is_empty() && !slug.ends_with("-") { slug.push("-") }
+        if slug.len() == 32 { break }
+    }
+    if slug.is_empty() { slug = "asset" }
+    let prefix = "$kind.project.$slug"
+    let id = prefix.clone()
+    let n = 1u64
+    while p.asset(id).is_some() { n += 1; id = "$prefix-$n" }
+    id
+}
+
+pub fn App.new_color(mut s: App, rgb: u32, use_on_menu: bool) {
+    let hex = nako.ui.color_hex(rgb)
+    let id = suggested_id(s.project, "color", hex)
+    s.file = Upload { kind: "color", id, data: hex, use_on_menu }
+    s.show_workspace(.Assets)
+}
+
+pub fn App.uploaded(mut s: App, text: str) {
+    if !s.editing || s.file.kind.is_empty() { return }
+    s.notice = match s.file.kind {
+        "video" => "Choose an MP4 or WebM under 6 MB."
+        "gif" => "Choose a GIF under 6 MB and up to 4096 px."
+        "audio" => "Choose an MP3, WAV or OGG under 6 MB."
+        _ => "Choose a smaller PNG, JPEG or WebP."
+    }
+    let pair = text.split_once("\n") catch { NotFound { .. } => return }
+    let replacing = s.project.asset(s.file.replacing)
+    if !s.file.replacing.is_empty() && replacing.is_none() { return }
+    let name = ketsu.engine.plain(pair.before.trim(), 42)
+    let id = if replacing.is_some() { s.file.replacing.clone() } else { suggested_id(s.project, s.file.kind, name) }
+    let asset = ketsu.engine.Asset { id, kind: s.file.kind.clone(), name, data: pair.after.clone() }
+    if !asset.valid() { return }
+    let previous = if replacing is .Some(i) { s.project.assets[i].data.len() } else { 0u64 }
+    if s.project.export().len() - previous + asset.data.len() > ketsu.engine.MAX_PROJECT - 1000000 { s.notice = "Project is full. Remove an asset first."; return }
+    s.notice = ""
+    if replacing is .Some(i) {
+        s.project.assets[i].data = move asset.data
+        s.file = Upload {}
+        s.refresh_assets()
+        s.persist()
+        return
+    }
+    s.file.id = move asset.id
+    s.file.name = move asset.name
+    s.file.data = move asset.data
+    if playable(s.file.kind) { s.asks.push(nako.web.Ask { kind: "asset", at: "pending", body: s.file.data.clone() }) }
+    s.show_workspace(.Assets)
+}
+
+pub fn App.registration_error(s: App) -> str {
+    if s.project.assets.len() >= 64 { return "Remove an asset first. The limit is 64." }
+    if s.file.id.starts_with("builtin.") { return "The builtin prefix is reserved." }
+    if s.file.id.len() > 56 { return "Use at most 56 characters for the ID." }
+    if !ketsu.engine.asset_id(s.file.id) { return "Use at least 3 parts, like art.school.night." }
+    if s.project.asset(s.file.id).is_some() { return "That ID is already in use." }
+    if s.file.name.trim().is_empty() { return "Enter a display name." }
+    ""
+}
+
+pub fn App.finish_upload(mut s: App, save: bool) {
+    if s.file.data.is_empty() || save && !s.registration_error().is_empty() { return }
+    let file = std.mem.replace(mut s.file, Upload {})
+    s.scroll.set("project", nako.ui.Offset {})
+    if playable(file.kind) { s.asks.push(nako.web.Ask { kind: "asset", at: "pending" }) }
+    if file.use_on_menu { s.inspect_screen(.None) }
+    if !save { return }
+    let a = ketsu.engine.Asset { id: file.id.clone(), kind: file.kind.clone(), name: file.name.trim().clone(), data: move file.data }
+    if a.kind != "color" { s.asks.push(nako.web.Ask { kind: "asset", at: s.asset_key(a.id), body: a.data.clone() }) }
+    s.reset_catalog()
+    s.studio.asset = s.project.assets.len()
+    s.project.assets.push(move a)
+    if !file.use_on_menu { s.store_draft(); return }
+    s.project.menu.accent_color = file.id.clone()
+    s.persist()
+}
+
+pub fn App.refresh_assets(mut s: App) {
+    s.generation += 1
+    s.asks.push(nako.web.Ask { kind: "asset" })
+    for a in s.project.assets {
+        if a.kind != "color" { s.asks.push(nako.web.Ask { kind: "asset", at: s.asset_key(a.id), body: a.data.clone() }) }
+    }
+}

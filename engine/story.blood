@@ -1,0 +1,150 @@
+namespace ketsu.engine
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Route {
+    pub label: str = "Next"
+    @std.Json(omit_empty) pub button: str = ""
+    pub next: str = ""
+    pub when: str = ""
+    pub set: str = ""
+    @std.Json(omit_empty) pub sound: str = ""
+    @std.Json(omit_empty) pub music: str = ""
+    @std.Json(omit_empty) pub pose: str = ""
+    @std.Json(omit_empty) pub scene: str = ""
+    pub fade_ms: u64 = 0
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Screen {
+    pub id: str
+    pub kind: str = "dialogue"
+    @std.Json(omit_empty) pub triggers: Vec<Trigger> = []
+    pub speaker: str = ""
+    pub text: str = ""
+    @std.Json(omit_empty) pub layout: str = ""
+    @std.Json(omit_empty) pub scene: str = ""
+    @std.Json(omit_empty) pub pose: str = ""
+    @std.Json(omit_empty) pub ending: str = ""
+    @std.Json(omit_empty) pub cues: Vec<str> = []
+    pub choices: Vec<Route> = []
+}
+
+pub fn demo() -> Vec<Screen> {
+    [
+        Screen { id: "hall", speaker: "Guide", text: "Two doors. One of them is locked.", choices: [
+            Route { label: "Pick up the key", next: "ready", set: "key" }
+            Route { label: "Open the plain door", next: "garden" }
+        ] }
+        Screen { id: "ready", speaker: "Guide", text: "That fits the locked door.", choices: [
+            Route { label: "Unlock it", next: "tower", when: "key" }
+            Route { label: "Open the plain door", next: "garden" }
+        ] }
+        Screen { id: "garden", text: "A quiet garden.", choices: [Route { label: "Start again", next: "hall", set: "!key" }] }
+        Screen { id: "tower", text: "You can see everything from up here.", choices: [Route { label: "Start again", next: "hall", set: "!key" }] }
+    ]
+}
+
+@derive(std.Json)
+pub struct Run {
+    pub line: str
+    pub flags: Vec<str> = []
+    pub scene: str = ""
+    @std.Json(omit_empty) pub pose: str = ""
+    pub resume: str = ""
+    pub answer: str = ""
+    pub elapsed_ms: u64 = 0
+    pub history: Vec<Visit> = []
+}
+
+// Commas mean all conditions must hold. A leading ! tests absence or clears the flag.
+priv fn flag(term: str) -> str {
+    if term.starts_with("!") { term[1..term.len()].trim() } else { term.trim() }
+}
+
+pub fn Run.allows(run: Run, route: Route) -> bool {
+    run.matches(route.when)
+}
+
+pub fn Run.matches(run: Run, rules: str) -> bool {
+    for item in rules.split(",") {
+        let term = item.trim()
+        if term.is_empty() { continue }
+        if run.flags.contains(flag(term)) == term.starts_with("!") { return false }
+    }
+    true
+}
+
+pub fn Run.advance(mut run: Run, line: Screen, index: u64) -> bool {
+    if run.line != line.id || index >= line.choices.len() { return false }
+    let route = line.choices[index]
+    if !run.allows(route) { return false }
+    run.apply(route.set)
+    run.line = route.next.clone()
+    true
+}
+
+pub fn Run.apply(mut run: Run, changes: str) {
+    for item in changes.split(",") {
+        let term = item.trim()
+        let name = flag(term)
+        if name.is_empty() { continue }
+        if term.starts_with("!") {
+            run.flags = [x.clone() for x in run.flags if x != name]
+        } else if !run.flags.contains(name) { run.flags.push(name) }
+    }
+}
+
+@derive(std.Json)
+pub struct Save {
+    pub slot: u64
+    pub run: Run
+}
+
+@derive(std.Json)
+pub struct Saves {
+    pub slots: Vec<Save> = []
+}
+
+pub fn Saves.load(saves: Saves, slot: u64) -> Option<Run> {
+    for item in saves.slots { if item.slot == slot { return .Some(item.run.clone()) } }
+    .None
+}
+
+pub fn Saves.save(mut saves: Saves, slot: u64, run: Run) {
+    for item in mut saves.slots {
+        if item.slot == slot { item.run = run.clone(); return }
+    }
+    saves.slots.push(Save { slot, run: run.clone() })
+}
+
+pub fn Project.add_line(mut p: Project) {
+    // Do not let a new dialogue inherit saves for a deleted one.
+    let number = p.next_line % 4294967296
+    while p.index("line-$number").is_some() { number += 1 }
+    p.screens.push(Screen { id: "line-$number" })
+    p.next_line = number + 1
+}
+
+pub fn Project.remove_line(mut p: Project, index: u64) {
+    if p.screens.len() <= 1 { return }
+    let old = p.screens.remove(index) catch { NotFound { .. } => return }
+    p.events = [b.clone() for b in p.events if !(b.action == "goto" && b.value == old.id) && (b.on == "click" || b.on == "hover" || b.target != old.id)]
+    p.jumps = [j.clone() for j in p.jumps if j.target != old.id && j.next != old.id]
+    for line in mut p.screens {
+        for t in mut line.triggers { if t.action.next == old.id { t.action.next = "" } }
+        for route in mut line.choices { if route.next == old.id { route.next = "" } }
+    }
+}
+
+pub fn Screen.write(mut line: Screen, key: str, text: str) {
+    if key == "ending" { line.ending = plain(text, 32); return }
+    if key == "speaker" { line.speaker = plain(text, 32); return }
+    if key == "line" { line.text = plain(text, 180); return }
+    for i in 0..line.choices.len() {
+        if key == "label$i" { line.choices[i].label = plain(text, 40); return }
+        if key == "when$i" { line.choices[i].when = plain(text, 64); return }
+        if key == "set$i" { line.choices[i].set = plain(text, 64); return }
+    }
+}

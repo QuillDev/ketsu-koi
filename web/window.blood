@@ -1,0 +1,142 @@
+namespace ketsu
+
+priv struct Open { runner: ui.app.Runner<ui.app.Main, Msg>, app: App, outgoing: str = "" }
+
+@export("native_open")
+pub fn open(w: f32, h: f32, reduced: u32) -> u64 {
+    provide { nako.native.Window } {
+        let runner = ui.app.Runner.open<ui.app.Main, Msg>()
+        runner.font(0u8, "Ketsu UI")
+        runner.font(1u8, "Ketsu UI")
+        runner.font(2u8, "Ketsu UI")
+        runner.font(3u8, "Ketsu Title")
+        runner.font(4u8, "Jersey")
+        std.hot.box_new(Open { runner: move runner, app: App { reduced: reduced != 0, window: nako.ui.spot(0.0, 0.0, w, h) } })
+    }
+}
+
+priv fn focused_label(scene: ui.Scene<Msg>) -> str {
+    if scene.a11y.node(scene.eph.focus) is .Some(sem) {
+        if sem.role is .TextField {
+            let names = scene.a11y.curr.bytes.view_of()
+            let start = sem.label_at.to_u64()
+            return std.text.from_utf8_slice(names[start..start + sem.label_len.to_u64()]) ?? ""
+        }
+    }
+    ""
+}
+
+// Keep the draft and Native's keyboard target together, including when the
+// page dismisses a field without a pointer event (Enter or Escape).
+priv fn Open.focus(mut o: Open, blur: bool) {
+    let .Some(ix) = o.runner.find_slot(ui.app.MAIN) else { return }
+    let .Some(slot) = o.runner.take_slot(ix) else { return }
+    if blur && slot.session.scene.eph.focus_to(ui.Id.none()) { slot.session.invalidate() }
+    o.app.focused(focused_label(slot.session.scene))
+    o.runner.restore_slot(ix, move slot)
+}
+
+@export("native_turn")
+pub fn turn(at: u64) -> u32 {
+    provide { nako.native.Window } {
+        let o = std.hot.box_take<Open>(at)
+        if o.app.is_dirty {
+            o.app.compose()
+            o.runner.invalidate_all()
+        }
+        let running = o.runner.next(mut o.app,
+            { s, mut sh =>
+                let spec = ui.app.WindowSpec.standard(s.window.w, s.window.h)
+                if s.reduced { spec.motion = .Reduced }
+                sh.window_with(ui.app.MAIN, "Ketsu Koi", spec)
+            },
+            { _, s, mut v => s.draw(mut v) },
+            { _, mut s, move msg, mut _cmds =>
+                s.act(msg)
+                // Another keystroke in the same poll reads the newly built field.
+                if msg is .Typed { .. } { s.compose() }
+            })
+        if running { o.focus(false) } else { o.runner.close() }
+        let dirty = o.app.is_dirty
+        std.hot.box_put(at, move o)
+        if !running { let _ = std.hot.try_box_drop<Open>(at); return 0u32 }
+        if dirty { 2u32 } else { 1u32 }
+    }
+}
+
+/// The browser's widths of the printable ASCII characters at 1 pt, for each face in turn.
+@export("nako_text")
+pub fn nako_text(at: u64, widths: [f32]) {
+    let o = std.hot.box_take<Open>(at)
+    if widths.len() >= 475 { o.app.jersey = ui.TextSizes { widths: widths[380..475].to_vec() } }
+    o.app.text = ui.TextSizes { widths: widths.to_vec() }
+    o.app.is_dirty = true
+    std.hot.box_put(at, move o)
+}
+
+@export("nako_event")
+pub fn nako_event(at: u64, kind: u32, mods: u32, a: f32, b: f32, c: f32, d: f32, data: [u8]) -> u32 {
+    let text = std.text.from_utf8_slice(data) ?? ""
+    let o = std.hot.box_take<Open>(at)
+    let used = o.app.event(kind, mods, a, b, c, d, text)
+    std.hot.box_put(at, move o)
+    used
+}
+
+/// What Blood wants the browser to do, as JSON. Returns its length, and forgets it once it is read.
+@export("nako_asks")
+pub fn nako_asks(at: u64, mut out: [u8]) -> u32 {
+    let o = std.hot.box_take<Open>(at)
+    // The browser asks for the size, then copies the same bytes. Encode a draft once.
+    if o.outgoing.is_empty() && !o.app.asks.is_empty() {
+        let blur = for ask in o.app.asks { if ask.kind == "blur" { break true } } else { false }
+        if blur { o.focus(true) }
+        o.outgoing = std.json.encode(o.app.asks)
+        o.app.asks.clear()
+    }
+    let count = o.outgoing.len()
+    if count > 0 && out.len() >= count {
+        for i in 0..count { out[i] = o.outgoing.byte(i) }
+        o.outgoing = ""
+    }
+    std.hot.box_put(at, move o)
+    count.to_u32()
+}
+
+// The map borrows the project's media but never the window's focus or input.
+priv struct Thumbnail { scene: ui.Scene<Msg>, shell: ui.Window, size: nako.ui.Spot }
+
+@derive(abi.C)
+priv extern service Raster {
+    fn frame(quads: [ui.engine.QuadInst], tris: [ui.engine.TriInst], runs: [ui.engine.TextRun], text: [u8], strokes: [ui.engine.StrokeInst], images: [ui.engine.ImageInst], clips: [ui.engine.ClipRect]) = "nako_raster"
+}
+
+@export("nako_thumbnail")
+pub fn thumbnail(w: f32, h: f32) -> u64 {
+    let scene = ui.Scene.open<Msg>(1024, w, h)
+    scene.prefer(.Reduced)
+    std.hot.box_new(Thumbnail { scene: move scene, shell: ui.Window.headless(.Dark), size: nako.ui.spot(0.0, 0.0, w, h) })
+}
+
+@export("nako_snapshot")
+pub fn snapshot(at: u64, target: u64, index: u32) -> u32 {
+    let o = std.hot.box_take<Open>(at)
+    let i = index.to_u64()
+    let ok = o.app.view == .Map && i < o.app.project.screens.len()
+    if ok {
+        let output = std.hot.box_take<Thumbnail>(target)
+        let paper = o.app.snapshot(output.size, i)
+        output.scene.invalidate()
+        let _ = output.scene.step_with(paper, mut output.shell, o.app.text, { p, mut v =>
+            p.show(mut v, { (key: str, text: str) -> Msg => Msg.Typed { key: key.clone(), text: text.clone() } })
+        })
+        let fb = output.shell.core.fb
+        let bytes = if fb.text.is_empty() { output.scene.slab.v.decl.bytes.view_of() } else { fb.text.view_of() }
+        provide { Raster } {
+            Raster.frame(fb.quads.view_of(), fb.tris.view_of(), fb.runs.view_of(), bytes, fb.strokes.view_of(), fb.images.view_of(), fb.clips.view_of())
+        }
+        std.hot.box_put(target, move output)
+    }
+    std.hot.box_put(at, move o)
+    if ok { 1u32 } else { 0u32 }
+}

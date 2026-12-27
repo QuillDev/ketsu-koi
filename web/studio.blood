@@ -1,0 +1,245 @@
+namespace ketsu
+
+priv fn App.tool(mut s: App, at: nako.ui.Spot, label: str, op: str, off: bool) {
+    s.paper.button(at, nako.ui.Button { label: label.clone(), is_off: off }, .Design { op: op.clone() })
+}
+
+pub fn input(mut p: nako.ui.Paper<Msg>, at: nako.ui.Spot, move spec: nako.ui.TextField) {
+    let row = nako.ui.Row { at }
+    title(mut p, row.next(85.0), spec.label)
+    p.text_field(row.rest(), spec)
+}
+
+priv fn App.order(mut s: App, at: nako.ui.Spot, kind: str, i: u64, count: u64) {
+    let row = nako.ui.Row { at, gap: 3.0 }
+    let remove = row.last(34.0)
+    let down = row.last(34.0)
+    let up = row.last(34.0)
+    s.choose(row.rest(), "", Picker { field: kind.clone(), options: kind.clone() }, "$i")
+    s.paper.button_named(up, nako.ui.Button { label: "", icon: UP, is_off: i == 0 }, "Move $kind up", .Design { op: "up" })
+    s.paper.button_named(down, nako.ui.Button { label: "", icon: DOWN, is_off: i + 1 == count }, "Move $kind down", .Design { op: "down" })
+    s.paper.button_named(remove, nako.ui.Button { label: "", icon: MINUS }, "Remove $kind", .Design { op: "remove $kind" })
+}
+
+priv fn App.asset_library(mut s: App, body: nako.ui.Spot) {
+    let wide = body.w >= 720.0
+    let col = nako.ui.Column { at: body, gap: 12.0 }
+    let adding = !s.file.data.is_empty()
+    let header = nako.ui.Row { at: col.next(38.0) }
+    section(mut s.paper, header.next(80.0), "Assets")
+    if adding {
+        let w = std.f32.min(492.0, body.w)
+        let form = col.rest().middle(w, col.rest().h)
+        s.asset_fields(form)
+        s.paper.scroll_bars(s.window, s.scroll)
+        return
+    }
+    let controls = if wide { header.last(362.0) } else { col.next(38.0) }
+    let add = nako.ui.Row { at: controls }
+    s.tool(add.last(100.0), if s.studio.kind == "color" { "New color" } else { "Upload" }, "upload", s.project.assets.len() >= 64)
+    s.choose(add.rest(), "Type", Picker { field: "kind", options: "kind" }, s.studio.kind.clone())
+    s.paper.block(col.next(2.0), nako.ui.LINE, 0.0)
+    if s.project.assets.is_empty() {
+        s.paper.write(col.next(84.0), "No assets yet", nako.ui.Type { size: 18.0, align: .Center, ink: nako.ui.GREY })
+        return
+    }
+    let panels = nako.ui.Row { at: col.rest(), gap: 32.0 }
+    let library = if wide { panels.next(std.f32.round(body.w * 0.38)) } else { col.next(std.f32.min(238.0, col.rest().h * 0.4)) }
+    let list = nako.ui.Column { at: library }
+    let search = "Search by name or ID"
+    s.paper.text_field(list.next(38.0), nako.ui.TextField { label: search.clone(), hint: search, key: "catalog", text: s.studio.query.clone() })
+    let rows = s.catalog_rows()
+    s.paper.list(list.rest(), "catalog", rows, nako.ui.ListLook { row_h: 48.0 }, mut s.studio.catalog, mut s.scroll)
+    let fields = if wide { panels.rest() } else { col.rest() }
+    if in_catalog(rows) { s.asset_fields(fields) }
+    s.paper.scroll_bars(s.window, s.scroll)
+}
+
+pub fn playable(kind: str) -> bool { kind == "audio" || kind == "video" || kind == "gif" }
+
+priv fn App.asset_fields(mut s: App, view: nako.ui.Spot) {
+    let adding = !s.file.data.is_empty()
+    let kind = if adding { s.file.kind.clone() } else { s.project.assets[s.studio.asset].kind.clone() }
+    let visual = kind == "video" || kind == "gif"
+    let base = if adding { 224.0f32 } else { 164.0f32 }
+    let extra = if kind == "video" || kind == "art" { 58.0f32 } else { 10.0f32 }
+    let limit = if visual { std.f32.clamp(view.h - base - extra, 124.0, 400.0) } else { 400.0f32 }
+    let h = std.f32.clamp(view.w * 0.5625, 124.0, limit)
+    let height = base + (if kind == "audio" || kind == "color" || adding && !visual { 48.0 } else { h + extra })
+    let offset = s.scroll.area("project", view, view.w, height)
+    s.paper.open(view)
+    let room = if height > view.h { view.w - 12.0 } else { view.w }
+    let col = nako.ui.Column { at: nako.ui.spot(view.x, view.y - offset.y, room, height), gap: 10.0 }
+    if adding {
+        section(mut s.paper, col.next(30.0), "Register ${s.describe("kind", kind)}")
+        input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Asset ID", key: "design-id", text: s.file.id.clone(), hint: "type.group.name" })
+        input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Display name", key: "design-display", text: s.file.name.clone(), hint: "Display name" })
+        if kind == "color" { s.color_field(col.next(38.0), s.file.data.clone()) }
+        if playable(kind) { s.media_preview(mut col, kind, "pending", h, view) }
+        let issue = s.registration_error()
+        if !issue.is_empty() { s.paper.write(col.next(22.0), issue, nako.ui.Type { size: 14.0, ink: nako.ui.RED }) }
+        let actions = nako.ui.Row { at: col.next(38.0) }
+        s.tool(actions.last(96.0), "Cancel", "cancel upload", false)
+        s.tool(actions.rest(), if s.file.use_on_menu { "Register and use" } else { "Register" }, "register", !issue.is_empty())
+        return
+    }
+    let a = s.project.assets[s.studio.asset]
+    let id = a.id.clone()
+    let ambience = a.ambience.clone()
+    let name = a.name.clone()
+    section(mut s.paper, col.next(28.0), s.describe("kind", kind))
+    let value = s.paper.form_row(col.next(22.0), nako.ui.FormRow { label: "Asset ID", label_w: 81.0 })
+    title(mut s.paper, value, s.paper.short(id, 14.0, nako.ui.REGULAR, value.w))
+    input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Display name", key: "design-asset", text: name, hint: id.clone() })
+    if kind == "color" { s.color_field(col.next(38.0), s.project.assets[s.studio.asset].data.clone()) }
+    else if playable(kind) { s.media_preview(mut col, kind, s.asset_key(id), h, view) }
+    else {
+        let area = col.next(h)
+        s.paper.block(area, nako.ui.FILL, 0.0)
+        s.paper.picture(area, "fit:${s.asset_key(id)}", "")
+        if kind == "art" { s.choose(col.next(38.0), "Ambience", Picker { field: "ambience", options: "audio" }, ambience) }
+    }
+    let actions = nako.ui.Row { at: col.next(38.0) }
+    if kind != "color" { s.tool(actions.next(108.0), "Replace", "replace", false) }
+    s.tool(actions.last(124.0), "Remove asset", "remove asset", false)
+}
+
+priv fn App.buttons_editor(mut s: App, mut col: nako.ui.Column) {
+    let row = nako.ui.Row { at: col.next(38.0) }
+    s.tool(row.last(110.0), "New button", "new button", s.project.buttons.len() >= 64)
+    let .Some(b) = s.project.buttons.get_cloned(s.studio.button) else { return }
+    s.choose(row.rest(), "", Picker { field: "button", options: "buttons" }, b.id)
+    input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Label", key: "design-label", text: b.label.clone(), hint: b.id.clone() })
+    s.choose(col.next(38.0), "Normal", Picker { field: "normal", options: "texture" }, b.normal)
+    s.choose(col.next(38.0), "Hover", Picker { field: "hover", options: "texture" }, b.hover)
+    s.choose(col.next(38.0), "Pressed", Picker { field: "pressed", options: "texture" }, b.pressed)
+    s.choose(col.next(38.0), "Disabled", Picker { field: "disabled", options: "texture" }, b.disabled)
+    input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Border px", key: "design-slice", text: "${b.slice}", hint: "Nine-slice" })
+    input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Enabled if", key: "design-enabled", text: b.when.clone(), hint: "key, !alarm" })
+    input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Text color", key: "design-ink", text: b.ink.clone(), hint: "#FFF6E8" })
+    let row2 = nako.ui.Row { at: col.next(38.0) }
+    s.tool(row2.last(94.0), "Remove", "remove button", false)
+    s.tool(row2.rest(), if s.project.skin == b.id { "Clear default" } else { "Use as default" }, "skin", false)
+    let cell = col.next(52.0)
+    s.skin_button(cell, b.id, b.label, false, .Trigger { id: b.id.clone() })
+}
+
+priv fn App.layouts_editor(mut s: App, mut col: nako.ui.Column) {
+    let row = nako.ui.Row { at: col.next(38.0), gap: 5.0 }
+    let full = s.project.templates.len() >= 32
+    let w = (row.at.w - 10.0) / 3.0
+    s.tool(row.next(w), "+ Story", "story", full)
+    s.tool(row.next(w), "+ Menu", "menu", full)
+    s.tool(row.rest(), "Duplicate", "copy", full || s.project.templates.is_empty())
+    let .Some(t) = s.project.templates.get_cloned(s.studio.template) else { return }
+    s.choose(col.next(38.0), "Template", Picker { field: "layout", options: "layout" }, t.id)
+    input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Name", key: "design-name", text: t.name, hint: t.id.clone() })
+    let actions = nako.ui.Row { at: col.next(38.0) }
+    let active = t.id == s.project.base || t.id == s.project.menu.layout
+    s.tool(actions.last(94.0), "Remove", "remove layout", false)
+    s.tool(actions.rest(), if active { "Clear ${t.screen} base" } else { "Use as ${t.screen} base" }, "base", false)
+    s.paper.block(col.next(1.0), nako.ui.LINE, 0.0)
+    let header = nako.ui.Row { at: col.next(36.0) }
+    section(mut s.paper, header.next(126.0), "Layers")
+    s.tool(header.last(112.0), "Add layer", "add layer", t.layers.len() >= 48)
+    let i = s.studio.layer
+    let .Some(l) = t.layers.get_view(i) else { return }
+    s.order(col.next(38.0), "layer", i, t.layers.len())
+    s.choose(col.next(38.0), "Type", Picker { field: "layer kind", options: "layer kind" }, l.kind)
+    let kind = match l.kind { "menu" | "choices" | "dialogue" => "style", "panel" => "texture", _ => l.kind.clone() }
+    if ketsu.engine.includes(["style", "art", "expression", "button", "texture"], kind) {
+        let label = match kind { "style" => "Skin", "button" => "Button", _ => "Source" }
+        s.choose(col.next(38.0), label, Picker { field: "source", options: kind }, l.source)
+    }
+    if l.kind == "text" || l.kind == "button" { input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Text", key: "design-text", text: l.text.clone(), hint: if l.kind == "button" { "Button label" } else { "Text" } }) }
+    let names = ["X %", "Y %", "Width %", "Height %"]
+    let keys = ["x", "y", "w", "h"]
+    let values = [l.x, l.y, l.w, l.h]
+    let head = nako.ui.Row { at: col.next(18.0), gap: 5.0 }
+    let fields = nako.ui.Row { at: col.next(38.0), gap: 5.0 }
+    let size = (head.at.w - 15.0) / 4.0
+    for j in 0..4 {
+        title(mut s.paper, head.next(size), names[j])
+        s.paper.text_field(fields.next(size), nako.ui.TextField { key: "design-${keys[j]}", label: names[j].clone(), text: "${values[j]}", hint: "0" })
+    }
+    input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Visible if", key: "design-visible", text: l.when.clone(), hint: "key, !alarm" })
+    if ketsu.engine.includes(["title", "speaker", "text"], l.kind) { input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Text color", key: "design-layer-ink", text: l.ink.clone(), hint: "#FFFFFF" }) }
+}
+
+priv fn App.events_editor(mut s: App, mut col: nako.ui.Column) {
+    let row = nako.ui.Row { at: col.next(38.0) }
+    let n = s.project.events.len()
+    s.tool(row.next(120.0), "New event", "add event", n >= 256)
+    s.tool(row.rest(), "+ Same trigger", "another", n == 0 || n >= 256)
+    let i = s.studio.event
+    let .Some(b) = s.project.events.get_cloned(i) else { return }
+    s.order(col.next(38.0), "event", i, n)
+    s.choose(col.next(38.0), "When", Picker { field: "on", options: "on" }, b.on)
+    if b.on != "menu" { s.choose(col.next(38.0), "Target", Picker { field: "target", options: if b.on == "click" || b.on == "hover" { "target" } else { "dialogue target" } }, b.target) }
+    input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Requires", key: "design-requires", text: b.when.clone(), hint: "key, !alarm" })
+    s.choose(col.next(38.0), "Do", Picker { field: "action", options: "action" }, b.action)
+    let kind = b.value_kind()
+    if kind == "flags" { input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Set flags", key: "design-flags", text: b.value, hint: "key, !alarm" }) }
+    else if kind == "link" { input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Link", key: "design-link", text: b.value, hint: "https://" }) }
+    else if !kind.is_empty() {
+        let label = match kind { "line" => "Screen", "art" => "Artwork", "expression" => "Expression", _ => "Audio" }
+        s.choose(col.next(38.0), label, Picker { field: "value", options: kind }, b.value)
+    }
+}
+
+priv fn App.package_editor(mut s: App, mut col: nako.ui.Column) {
+    section(mut s.paper, col.next(28.0), "Game")
+    input(mut s.paper, col.next(38.0), nako.ui.TextField { key: "title", label: "Title", text: s.project.menu.title.clone(), hint: "Game title" })
+    input(mut s.paper, col.next(38.0), nako.ui.TextField { key: "subtitle", label: "Subtitle", text: s.project.menu.subtitle.clone(), hint: "Optional" })
+    col.skip(12.0)
+    s.paper.block(col.next(2.0), nako.ui.LINE, 0.0)
+    section(mut s.paper, col.next(28.0), "Project file")
+    let name = s.export_name()
+    title(mut s.paper, col.next(22.0), s.paper.short(name, 14.0, nako.ui.REGULAR, col.at.w))
+    let actions = nako.ui.Row { at: col.next(38.0) }
+    s.paper.button(actions.next((col.at.w - actions.gap) * 0.5), nako.ui.Button { label: "Import" }, .Import)
+    s.paper.button(actions.rest(), nako.ui.Button { label: "Export", kind: .Main }, .Download)
+}
+
+pub fn App.studio_view(mut s: App, view: nako.ui.Spot) {
+    s.paper.open(view)
+    s.paper.block(view, nako.ui.PAPER, 0.0)
+    let wide = view.w >= 800.0
+    let pad = if wide { 32.0f32 } else { 14.0f32 }
+    let w = std.f32.min(view.w - pad * 2.0, if wide { 1160.0 } else { 580.0 })
+    let body = view.middle(w, std.f32.max(1.0, view.h - 2.0 * pad))
+    if s.view == .Assets { s.asset_library(body); return }
+    let left = if wide { std.f32.min(456.0, std.f32.round(body.w * 0.47)) } else { body.w }
+    let col = nako.ui.Column { at: nako.ui.spot(body.x, body.y, left, body.h), gap: 12.0 }
+    section(mut s.paper, col.next(30.0), "Project")
+    let tabs: [Msg; 4] = [.Design { op: "package" }, .Design { op: "buttons" }, .Design { op: "layouts" }, .Design { op: "events" }]
+    s.tabs(col.next(38.0), nako.ui.Segments { label: "Project", words: ["Package", "Buttons", "Layouts", "Events"], picked: s.studio.tab }, tabs)
+    let size = if wide { body.w - left - pad } else { left }
+    let h = std.f32.min(size * 0.5625, if wide { std.f32.max(1.0, body.h - 44.0) } else { body.h * 0.32 })
+    let preview = nako.ui.spot(body.x + body.w - size, if wide { body.y + 42.0 } else { col.y() }, size, h)
+    if !wide && body.h >= 520.0 { col.skip(preview.h + 10.0) }
+    if wide || body.h >= 520.0 {
+        s.paper.block(preview.middle(preview.w + 4.0, preview.h + 4.0), nako.ui.LINE, 0.0)
+        let still = s.paper.is_still
+        s.paper.is_still = true
+        s.paper.skin = .None
+        s.paper.theme = nako.ui.Theme.dark()
+        s.preview(preview)
+        s.rows.clear()
+        s.paper.is_still = still
+        s.workspace()
+    }
+    let area = col.rest()
+    let height = match s.studio.tab { 0 => 314.0f32, 1 => 574.0f32, 2 => 684.0f32, _ => 368.0f32 }
+    let offset = s.scroll.area("project", area, area.w, height)
+    s.paper.open(area)
+    let room = if height > area.h { area.w - 12.0 } else { area.w }
+    let fields = nako.ui.Column { at: nako.ui.spot(area.x, area.y + 8.0 - offset.y, room, height), gap: 10.0 }
+    match s.studio.tab {
+        0 => s.package_editor(mut fields)
+        1 => s.buttons_editor(mut fields)
+        2 => s.layouts_editor(mut fields)
+        _ => s.events_editor(mut fields)
+    }
+    s.paper.scroll_bars(s.window, s.scroll)
+}

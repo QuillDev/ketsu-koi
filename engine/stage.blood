@@ -1,0 +1,79 @@
+namespace ketsu.engine
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Jump { pub target: str, pub when: str = "", pub next: str, pub set: str = "" }
+
+@derive(std.Json)
+pub struct Visit {
+    pub line: str
+    pub elapsed_ms: u64 = 0
+    pub flags: Vec<str>
+    pub scene: str
+    @std.Json(omit_empty) pub pose: str = ""
+    pub resume: str
+    pub answer: str
+}
+
+pub const CUES: [str; 1] = ["aside"]
+pub const ACTIONS: [str; 2] = ["@return", "@restart"]
+
+pub fn includes(list: [str], value: str) -> bool {
+    for item in list { if item == value { return true } }
+    false
+}
+
+pub fn Project.valid_stage(p: Project) -> bool {
+    if p.jumps.len() > 64 { return false }
+    for j in p.jumps {
+        if p.index(j.target).is_none() || p.index(j.next).is_none() || j.when != plain(j.when, 64) || j.set != plain(j.set, 64) { return false }
+    }
+    for line in p.screens {
+        if !p.source_ok("expression", line.pose) || !p.source_ok("art", line.scene) || line.ending != plain(line.ending, 32) { return false }
+        if line.cues.len() > CUES.len() { return false }
+        for cue in line.cues { if !includes(CUES, cue) { return false } }
+    }
+    true
+}
+
+// An interruption remembers the conversation, not the previous interruption. Returning
+// keeps acquired items. Back, in contrast, restores the entire prior state.
+pub fn Run.follow(mut r: Run, p: Project, route: Route) -> bool {
+    let .Some(i) = p.index(r.line) else { return false }
+    if !r.allows(route) { return false }
+    let returning = route.next == "@return"
+    let target = if returning { if p.index(r.resume).is_some() { r.resume.clone() } else { p.screens[0].id.clone() } } else { route.next.clone() }
+    let changes = ""
+    for j in p.jumps {
+        if j.target == target && r.matches(j.when) { target = j.next.clone(); changes = j.set.clone(); break }
+    }
+    let .Some(to) = p.index(target) else { return false }
+    if r.history.len() >= 256 { let _ = r.history.remove(0) catch { NotFound { .. } => return false } }
+    r.history.push(Visit { elapsed_ms: r.elapsed_ms, line: r.line.clone(), pose: r.pose.clone(), flags: r.flags.clone(), scene: r.scene.clone(), resume: r.resume.clone(), answer: r.answer.clone() })
+    if !p.screens[i].cues.contains("aside") { r.resume = r.line.clone() }
+    r.apply(route.set)
+    r.apply(changes)
+    let line = p.screens[to]
+    if !line.scene.is_empty() { r.scene = line.scene.clone() }
+    r.pose = ""
+    r.elapsed_ms = 0
+    r.line = target
+    r.answer = route.label.clone()
+    true
+}
+
+pub fn Run.back(mut r: Run, p: Project) -> bool {
+    while !r.history.is_empty() {
+        let prev = r.history.pop() catch { NotFound { .. } => return false }
+        if p.index(prev.line).is_none() { continue }
+        r.elapsed_ms = prev.elapsed_ms
+        r.line = prev.line.clone()
+        r.pose = prev.pose.clone()
+        r.scene = prev.scene.clone()
+        r.flags = prev.flags.clone()
+        r.resume = prev.resume.clone()
+        r.answer = prev.answer.clone()
+        return true
+    }
+    false
+}

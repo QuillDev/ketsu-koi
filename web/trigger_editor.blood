@@ -1,0 +1,156 @@
+namespace ketsu
+
+pub fn App.screen_edit(mut s: App, op: str) {
+    let screen = s.project.screens[s.line].clone()
+    match op {
+        "canvas" | "dialogue" => { screen.kind = op.clone(); s.route = .None; s.trigger = .None }
+        "add" => {
+            if screen.triggers.len() >= ketsu.engine.MAX_TRIGGERS { return }
+            let n = 1u64
+            let used = [t.id.clone() for t in screen.triggers]
+            while used.contains("hit-$n") { n += 1 }
+            s.trigger = .Some(screen.triggers.len())
+            s.route = .None
+            screen.triggers.push(ketsu.engine.Trigger { id: "hit-$n", action: ketsu.engine.Route { label: "Click" } })
+        }
+        _ => {
+            let i = s.trigger ?? 0
+            if i >= screen.triggers.len() { return }
+            s.trigger = .Some(i)
+            s.route = .None
+            match op {
+                "remove" => { let _ = screen.triggers.remove(i) catch { NotFound { .. } => return }; s.trigger = .None }
+                "hidden" => screen.triggers[i].hidden = !screen.triggers[i].hidden
+                "click" | "after" | "enter" => {
+                    screen.triggers[i].on = op.clone()
+                    if op == "enter" { screen.triggers[i].action.next = "" }
+                }
+                _ => return
+            }
+        }
+    }
+    s.project.screens[s.line] = move screen
+    s.persist_line()
+    if op == "add" { s.reveal(s.dialogue_height() - s.trigger_height() + 180.0) }
+}
+
+pub fn App.target_choose(mut s: App, key: str, value: str) {
+    if key == "target-index" {
+        s.trigger = .Some(std.num.parse_u64(value) ?? 0)
+        s.route = .None
+        return
+    }
+    let route = s.route
+    let screen = s.project.screens[s.line].clone()
+    let i = s.trigger ?? 0
+    let action = if route is .Some(j) { screen.choices[j].clone() } else { screen.triggers[i].action.clone() }
+    match key {
+        "target-next" => action.next = value.clone()
+        "target-button" => action.button = value.clone()
+        "target-sound" => action.sound = value.clone()
+        "target-music" => action.music = value.clone()
+        "target-scene" => action.scene = value.clone()
+        "target-pose" => action.pose = value.clone()
+        _ => return
+    }
+    if route is .Some(j) { s.project.screens[s.line].choices[j] = move action }
+    else { s.trigger = .Some(i); s.project.screens[s.line].triggers[i].action = move action }
+    s.persist_line()
+}
+
+pub fn App.target_type(mut s: App, key: str, value: str) {
+    let n = std.num.parse_u64(value) ?? 0
+    if s.route is .Some(j) && key == "target-fade" {
+        s.project.screens[s.line].choices[j].fade_ms = std.num.min(10000, n)
+        s.persist_line()
+        return
+    }
+    let i = s.trigger ?? 0
+    let .Some(t) = s.project.screens[s.line].triggers.get_cloned(i) else { return }
+    match key {
+        "target-x" => t.x = std.num.min(99, n)
+        "target-y" => t.y = std.num.min(99, n)
+        "target-w" => t.w = std.num.max(1, n)
+        "target-h" => t.h = std.num.max(1, n)
+        "target-ms" => t.ms = std.num.clamp(n, 1, ketsu.engine.MAX_DELAY)
+        "target-fade" => t.action.fade_ms = std.num.min(10000, n)
+        "target-label" => t.action.label = ketsu.engine.plain(value, 40)
+        "target-when" => t.action.when = ketsu.engine.plain(value, 64)
+        "target-set" => t.action.set = ketsu.engine.plain(value, 64)
+        _ => return
+    }
+    s.trigger = .Some(i)
+    t.w = std.num.min(t.w, 100 - t.x)
+    t.h = std.num.min(t.h, 100 - t.y)
+    s.project.screens[s.line].triggers[i] = move t
+    s.persist_line()
+}
+
+pub fn App.trigger_height(s: App) -> f32 {
+    let .Some(t) = s.project.screens[s.line].triggers.get_view(s.trigger ?? 0) else { return 0.0 }
+    if s.route.is_some() { return ROW }
+    let extra = match t.on { "click" => 156.0f32, "after" => ROW, _ => -ROW }
+    10.0 * ROW + extra
+}
+
+pub fn App.action_fields(mut s: App, mut col: nako.ui.Column, action: ketsu.engine.Route) {
+    s.choose(col.next(38.0), "Sound", Picker { field: "target-sound", options: "audio" }, action.sound)
+    col.skip(8.0)
+    s.choose(col.next(38.0), "Music", Picker { field: "target-music", options: "audio" }, action.music)
+    col.skip(8.0)
+    s.choose(col.next(38.0), "Artwork", Picker { field: "target-scene", options: "new art" }, action.scene)
+    col.skip(8.0)
+    s.choose(col.next(38.0), "Pose", Picker { field: "target-pose", options: "new pose" }, action.pose)
+    col.skip(8.0)
+    input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Fade ms", key: "target-fade", text: "${action.fade_ms}", hint: "0" })
+    col.skip(8.0)
+}
+
+pub fn App.triggers_editor(mut s: App, mut col: nako.ui.Column) {
+    let head = nako.ui.Row { at: col.next(36.0) }
+    let count = s.project.screens[s.line].triggers.len()
+    s.paper.button(head.last(130.0), nako.ui.Button { label: "Add trigger", icon: PLUS, is_off: count >= ketsu.engine.MAX_TRIGGERS }, .ScreenEdit { op: "add" })
+    section(mut s.paper, head.rest(), "Triggers")
+    col.skip(8.0)
+    let i = s.trigger ?? 0
+    let .Some(t) = s.project.screens[s.line].triggers.get_cloned(i) else { return }
+    let row = nako.ui.Row { at: col.next(38.0) }
+    s.paper.button_named(row.last(38.0), nako.ui.Button { label: "", icon: MINUS }, "Remove trigger", .ScreenEdit { op: "remove" })
+    s.choose(row.rest(), "", Picker { field: "target-index", options: "screen trigger" }, "$i")
+    if s.route.is_some() { return }
+    col.skip(8.0)
+    let modes: [Msg; 3] = [.ScreenEdit { op: "click" }, .ScreenEdit { op: "after" }, .ScreenEdit { op: "enter" }]
+    s.tabs(col.next(38.0), nako.ui.Segments { label: "Trigger", words: ["Click", "Timer", "Enter"], picked: if t.on == "click" { 0 } else if t.on == "after" { 1 } else { 2 } }, modes)
+    col.skip(8.0)
+    if t.on == "click" {
+        let text = nako.ui.Row { at: col.next(38.0) }
+        s.paper.button(text.last(98.0), nako.ui.Button { label: "Invisible", is_on: t.hidden }, .ScreenEdit { op: "hidden" })
+        s.paper.text_field(text.rest(), nako.ui.TextField { label: "Target label", key: "target-label", text: t.action.label.clone(), hint: t.id.clone() })
+        col.skip(8.0)
+        let names = ["X %", "Y %", "Width %", "Height %"]
+        let keys = ["x", "y", "w", "h"]
+        let values = [t.x, t.y, t.w, t.h]
+        let titles = nako.ui.Row { at: col.next(18.0), gap: 5.0 }
+        let fields = nako.ui.Row { at: col.next(38.0), gap: 5.0 }
+        let w = (fields.at.w - 15.0) / 4.0
+        for j in 0..4 {
+            title(mut s.paper, titles.next(w), names[j])
+            s.paper.text_field(fields.next(w), nako.ui.TextField { key: "target-${keys[j]}", label: names[j].clone(), text: "${values[j]}", hint: "0" })
+        }
+        col.skip(8.0)
+        s.choose(col.next(38.0), "Button", Picker { field: "target-button", options: "style" }, t.action.button)
+        col.skip(8.0)
+    } else if t.on == "after" {
+        input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Wait ms", key: "target-ms", text: "${t.ms}", hint: "0" })
+        col.skip(8.0)
+    }
+    if t.on != "enter" {
+        s.choose(col.next(38.0), "Go to", Picker { field: "target-next", options: "destination" }, t.action.next)
+        col.skip(8.0)
+    }
+    input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Requires", key: "target-when", text: t.action.when.clone(), hint: "key, !alarm" })
+    col.skip(8.0)
+    input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Set flags", key: "target-set", text: t.action.set.clone(), hint: "key, !alarm" })
+    col.skip(8.0)
+    s.action_fields(mut col, t.action)
+}

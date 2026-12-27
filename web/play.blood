@@ -1,0 +1,105 @@
+namespace ketsu
+
+pub fn App.home(mut s: App) {
+    s.silence()
+    s.events = Events {}
+    s.reader = Reader { sound: s.reader.sound }
+    s.confirm = false
+    s.view = .Preview
+    s.notice = ""
+    s.run = .None
+    s.slots = false
+    s.overwrite = .None
+    s.selected = 0
+    s.response = ""
+}
+
+pub fn App.pick(mut s: App, index: u64) {
+    s.selected = index
+    let action = s.project.menu.choices[index].action
+    if action == "start" { s.play(.Start); return }
+    if action == "load" { s.play(.Load); return }
+    s.response = s.project.menu.pick(index)
+    s.asks.push(nako.web.Ask { kind: "say", body: s.response.clone() })
+}
+
+pub fn App.start_at(mut s: App, index: u64) {
+    let line = s.project.screens[index]
+    let first = ketsu.engine.Run { line: line.id.clone(), scene: line.scene.clone(), flags: s.events.menu.flags.clone() }
+    s.home()
+    s.editing = false
+    s.run = .Some(first)
+    s.begin_visit()
+}
+
+pub fn App.play(mut s: App, msg: Msg) {
+    s.notice = ""
+    match msg {
+        .Home => { s.home(); let _ = s.fire("menu", "") }
+        .Start => s.start_at(if s.editing && s.story { s.line } else { 0 })
+        .Save | .Load => { s.saving = msg is .Save; s.editing = false; s.slots = true; s.overwrite = .None }
+        .Resume => { s.slots = false; s.overwrite = .None }
+        .Slot { index } => {
+            let saved = s.saves.load(index)
+            if s.saving {
+                let .Some(run) = s.run else { return }
+                if saved.is_some() && !(s.overwrite is .Some(i) && i == index) { s.overwrite = .Some(index); return }
+                s.saves.save(index, run)
+                if !s.has_draft { s.persist() }
+                s.store_saves()
+                s.notice = "Saved in slot $index."
+            } else {
+                let .Some(run) = saved else { return }
+                if s.project.index(run.line).is_none() { s.notice = "This screen no longer exists."; return }
+                s.run = .Some(run.clone())
+                s.enter()
+            }
+            s.slots = false
+            s.overwrite = .None
+        }
+        .Advance { index } | .OptionClick { index, .. } => s.step("choice:$index")
+        _ => ()
+    }
+}
+
+pub fn App.begin_visit(mut s: App) {
+    let .Some(run) = s.run else { return }
+    let first = run.clone()
+    let result = ketsu.engine.Outcome {}
+    first.arrive(s.project, "", true, mut result)
+    s.run = .Some(first)
+    s.enter()
+    s.effects(result)
+}
+
+pub fn App.step(mut s: App, input: str) {
+    let .Some(active) = s.run else { return }
+    let next = active.clone()
+    let outcome = next.step(s.project, input)
+    if !outcome.accepted { return }
+    let changed = active.scene != next.scene
+    s.run = .Some(next)
+    if outcome.entered { s.enter() }
+    else if changed { s.ambience() }
+    s.effects(outcome)
+}
+
+priv fn App.effects(mut s: App, out: ketsu.engine.Outcome) {
+    for id in out.sounds { s.audio_asset("fx", id) }
+    if out.music is .Some(id) { s.audio_asset("music", id) }
+    if !s.reduced && out.fade_ms > 0 {
+        s.events.fade = out.fade_ms.to_f32() * 0.001
+        s.events.fade_at = s.reader.now
+    }
+    match out.command {
+        "menu" => s.play(.Home)
+        "save" => s.play(.Save)
+        "load" => s.play(.Load)
+        "link" => s.asks.push(nako.web.Ask { kind: "external", at: out.link.clone() })
+        "log" => s.control(.Log)
+        "auto" => s.control(.Auto)
+        "hide" => s.control(.Hide)
+        "mute" => s.control(.Mute)
+        _ => s.schedule()
+    }
+}

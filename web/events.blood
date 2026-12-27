@@ -1,0 +1,140 @@
+namespace ketsu
+
+pub struct Target { pub at: nako.ui.Spot, pub id: str }
+pub struct Events {
+    pub menu: ketsu.engine.Run = ketsu.engine.Run { line: "" }
+    pub targets: Vec<Target> = []
+    pub over: Option<u64> = .None
+    pub held: bool = false
+    pub x: f32 = -1.0
+    pub y: f32 = -1.0
+    pub fade: f32 = 0.0
+    pub fade_at: f32 = 0.0
+    pub spoken: u64 = 0
+    pub score: str = ""
+}
+
+pub fn App.active(s: App, when: str) -> bool {
+    if s.run is .Some(r) { return r.matches(when) }
+    s.editing || s.events.menu.matches(when)
+}
+
+pub fn App.listen(mut s: App, at: nako.ui.Spot, id: str) {
+    if !s.editing && !s.paper.is_still { s.events.targets.push(Target { at, id: id.clone() }) }
+}
+
+pub fn App.point(mut s: App, x: f32, y: f32, held: bool) -> bool {
+    if s.editing {
+        let changed = held != s.events.held
+        s.events.held = held
+        return changed && s.paper.follows_pointer
+    }
+    let hit: Option<u64> = .None
+    for i in 0..s.events.targets.len() { if s.events.targets[i].at.has(x, y) { hit = .Some(i) } }
+    let changed = s.events.over != hit
+    let redraw = changed || s.events.held != held && (hit.is_some() || s.paper.follows_pointer)
+    s.events.x = x
+    s.events.y = y
+    s.events.held = held
+    s.events.over = hit
+    if changed && !held && hit is .Some(i) { let _ = s.fire("hover", s.events.targets[i].id.clone()) }
+    redraw
+}
+
+pub fn App.audio_asset(mut s: App, channel: str, id: str) {
+    if !id.is_empty() && !s.project.has("audio", id) { return }
+    if channel == "music" {
+        if s.events.score == id { return }
+        s.events.score = id.clone()
+    }
+    if !s.reader.sound && !s.editing { return }
+    let at = if id.is_empty() { "" } else { s.asset_key(id) }
+    s.asks.push(nako.web.Ask { kind: "audio", tag: channel.clone(), at, body: if channel == "music" { "loop" } else { "" } })
+}
+
+// Only clicks can navigate. Entry and hover handlers cannot recursively open scenes.
+pub fn App.fire(mut s: App, on: str, target: str) -> bool {
+    if s.editing || s.project.events.is_empty() { return false }
+    let handlers = if s.run is .Some(run) { s.project.handlers(on, target, run) } else { s.project.handlers(on, target, s.events.menu) }
+    let moved = false
+    // Apply the final appearance to the destination, even if it precedes the jump.
+    let track: Option<str> = .None
+    let pose = ""
+    let scene = ""
+    for b in handlers {
+        match b.action {
+            "sound" => s.audio_asset(if on == "type" { "type" } else { "fx" }, b.value)
+            "music" => track = .Some(b.value.clone())
+            "stop" => track = .Some("")
+            "pose" => pose = b.value.clone()
+            "scene" => scene = b.value.clone()
+            "set" => {
+                if s.run is .Some(current) {
+                    let run = current.clone()
+                    run.apply(b.value)
+                    s.run = .Some(run)
+                } else { s.events.menu.apply(b.value) }
+            }
+            _ => {
+                if moved { continue }
+                moved = true
+                match b.action {
+                    "start" => s.play(.Start)
+                    "menu" => s.play(.Home)
+                    "save" => { if s.run.is_some() { s.play(.Save) } }
+                    "load" => s.play(.Load)
+                    "back" => s.control(.Back)
+                    "mute" => s.control(.Mute)
+                    "link" => s.asks.push(nako.web.Ask { kind: "external", at: b.value.clone() })
+                    "goto" => {
+                        if s.run.is_none() { s.run = .Some(ketsu.engine.Run { flags: s.events.menu.flags.clone(), line: b.value.clone(), scene: s.project.screens[s.project.index(b.value) ?? 0].scene.clone() }); s.begin_visit() }
+                        else if s.run is .Some(active) {
+                            let run = active.clone()
+                            if run.follow(s.project, ketsu.engine.Route { next: b.value.clone(), label: "" }) { s.run = .Some(run); s.begin_visit() }
+                        }
+                    }
+                    "next" => {
+                        if s.run is .Some(active) && s.project.index(active.line) is .Some(i) {
+                            let choices = s.visible_routes(i)
+                            if choices.len() == 1 { s.play(.Advance { index: choices[0] }) }
+                            else if choices.is_empty() { s.play(.Home) }
+                        }
+                    }
+                    _ => ()
+                }
+            }
+        }
+    }
+    if track is .Some(id) { s.audio_asset("music", id) }
+    if !pose.is_empty() || !scene.is_empty() {
+        if s.run is .Some(current) {
+            let run = current.clone()
+            let changed = !scene.is_empty() && run.scene != scene
+            if !pose.is_empty() { run.pose = pose }
+            if changed { run.scene = scene }
+            let id = run.line.clone()
+            s.run = .Some(run)
+            if changed {
+                if on != "scene" && on != "enter" { let _ = s.fire("scene", id) }
+                s.ambience()
+            }
+            s.schedule()
+        } else if !scene.is_empty() { s.events.menu.scene = scene }
+    }
+    moved
+}
+
+pub fn App.button_id(s: App, requested: str) -> str { if requested.is_empty() { s.project.skin.clone() } else { requested.clone() } }
+
+pub fn App.click_event(mut s: App, msg: Msg) -> bool {
+    if s.editing { return false }
+    if s.run.is_some() && (msg is .Advance { .. } || msg is .OptionClick { .. } || msg is .Trigger { .. }) { return false }
+    let id = match msg {
+        .Trigger { id } | .OptionClick { id, .. } => id.clone()
+        .Pick { index } => s.project.button_for(s.project.menu.choices[index].button, s.project.template(s.project.menu.layout), "menu", s.events.menu)
+        .Control { key } => match key { .Auto => "auto", .Log => "log", .Hide => "hide", .Back => "back", .Read => "", _ => return false }
+        .Save => "save", .Load => "load", .Home => "menu", .Return | .Slot { .. } | .Resume => "", _ => return false
+    }
+    if s.project.button(id) is .Some(i) && !s.active(s.project.buttons[i].when) { return true }
+    s.fire("click", id)
+}

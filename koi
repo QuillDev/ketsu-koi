@@ -1,0 +1,22 @@
+#!/bin/bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")" && pwd)
+blood=${BLOOD:-$HOME/.blood/toolchains/v0.0.24/blood}
+cli="$root/build/koi"
+stale() {
+    [[ ! -x $cli ]] && return 0
+    for file in "$root"/{engine,tools}/*.blood "$root"/workspace.blood; do
+        if [[ $file -nt $cli ]]; then return 0; fi
+    done
+    return 1
+}
+if stale; then
+    mkdir -p "$root/build"
+    (cd "$root"; "$blood" build koi.main -o "$cli.$$" >&2; mv "$cli.$$" "$cli")
+fi
+if [[ ${1:-} != render ]]; then exec "$cli" "$@"; fi
+if (( $# < 3 )); then "$cli" --help >&2; exit 2; fi
+if [[ ! -f $root/dist/app.wasm || -n $(find "$root"/{web,engine,art} "$root"/workspace.blood "$root"/build.sh "$root"/browser-*.js "$root"/{page.css,index.html} -newer "$root/dist/app.wasm" -print -quit) ]]; then
+    BLOOD=$blood bash "$root/build.sh" >&2
+fi
+exec python3 "$root/tools/capture.py" "$cli" "$@"

@@ -1,0 +1,210 @@
+namespace ketsu
+
+pub struct Studio {
+    pub tab: u64 = 0
+    pub asset: u64 = 0
+    pub query: str = ""
+    pub catalog: nako.ui.ListState = nako.ui.ListState { seeks: true }
+    pub kind: str = "art"
+    pub button: u64 = 0
+    pub template: u64 = 0
+    pub layer: u64 = 0
+    pub event: u64 = 0
+    pub field: str = ""
+    pub current: str = ""
+    pub options: str = ""
+}
+
+pub fn App.texture(mut s: App, at: nako.ui.Spot, id: str, off: bool) -> bool {
+    let .Some(i) = s.project.button(id) else { return false }
+    let b = s.project.buttons[i]
+    let key = b.texture(if off { .Disabled } else if !at.has(s.events.x, s.events.y) { .Normal } else if s.events.held { .Pressed } else { .Hover })
+    if key.is_empty() { return false }
+    let src = s.asset_key(key)
+    s.paper.picture(at, if b.slice == 0 { "pixel:$src" } else { "slice:${b.slice}:$src" }, "")
+    if off && b.disabled.is_empty() { s.paper.shade(at, 0x080b19, 0.56) }
+    true
+}
+
+// Keep the author's hit box fixed. The label follows the bevel on press.
+priv fn App.choice_face(mut s: App, at: nako.ui.Spot, label: str, state: ketsu.engine.ButtonState) {
+    s.paper.picture(at, KEY_FACE, "")
+    if state is .Pressed { s.paper.picture(at, KEY_DOWN, "") }
+    else if state is .Hover { s.paper.picture(at, KEY_HOVER, "") }
+    let room = at.middle(at.w * 0.82, at.h)
+    room.x = std.f32.round(at.x + at.w * 0.5) - room.w * 0.5
+    if !(state is .Pressed) { room.y -= std.f32.min(3.0, at.h / 18.0) }
+    let size = std.f32.min(at.h * 0.64, std.f32.clamp(at.w * 0.14, 24.0, 56.0))
+    s.pixel_caption(room, label, size, if state is .Disabled { 0x74747c } else { KEY_INK })
+}
+
+// Wrap only when the extra line makes the words larger, as on portrait screens.
+priv fn App.pixel_caption(mut s: App, room: nako.ui.Spot, label: str, size: f32, ink: u32) {
+    let single = room.w / std.f32.max(1.0, s.jersey.width(label, 0, 1.0))
+    let two = std.f32.min(size, room.h * 0.34)
+    if two <= single { s.print_at(room, label, size, ink); return }
+    let lines = s.jersey.lines(label, 0, two, room.w)
+    let height = std.f32.min(two, room.h * 0.68 / std.f32.max(1.0, lines.len().to_f32()))
+    if lines.len() < 2 || height <= single { s.print_at(room, label, size, ink); return }
+    let col = nako.ui.Column { at: room.middle(room.w, height * lines.len().to_f32()), gap: 0.0 }
+    for (start, stop) in lines { s.print_at(col.next(height), label[start..stop].clone(), height, ink) }
+}
+
+priv fn App.skin_ink(s: App, id: str) -> u32 {
+    if s.project.button(id) is .Some(i) { return s.project.rgb(s.project.buttons[i].ink) ?? 0xfff6e8 }
+    0xfff6e8
+}
+
+// A route keeps its own label and action even when several routes share a skin.
+pub fn App.skin_button(mut s: App, at: nako.ui.Spot, id: str, label: str, picked: bool, move msg: Msg) {
+    let off = s.project.button(id) is .Some(i) && !s.active(s.project.buttons[i].when)
+    let textured = s.texture(at, id, off)
+    let ink = if off { 0xb4acbc } else { s.skin_ink(id) }
+    if textured {
+        let pt = std.f32.min(22.0, at.h * 0.48)
+        let _ = centered(mut s.paper, at.middle(at.w * 0.82, at.h), label, pt, nako.ui.SEMIBOLD, ink)
+    } else {
+        let over = !s.editing && !s.paper.is_still && at.has(s.events.x, s.events.y)
+        // Menu arrows move the highlight even when the mouse stays on the previous row.
+        let hot = picked || over && !(msg is .Pick { .. })
+        s.choice_face(at, label, if off { .Disabled } else if over && s.events.held { .Pressed } else if hot { .Hover } else { .Normal })
+    }
+    if off || s.editing { return }
+    s.listen(at, id)
+    s.paper.press(at, label, 0.0, picked, .None, move msg)
+}
+
+priv fn App.options(mut s: App, at: nako.ui.Spot, i: u64, menu: bool, skin: str) {
+    if menu && !s.response.is_empty() {
+        let scale = std.f32.min(at.w / 400.0, at.h / 230.0)
+        s.message(at, scale)
+        return
+    }
+    let shown = if menu { [j for j in 0..s.project.menu.choices.len()] } else { s.visible_routes(i) }
+    let n = std.num.max(1, shown.len())
+    let gap = std.f32.min(8.0, at.h * 0.04)
+    let height = std.f32.min(58.0, (at.h + gap) / n.to_f32() - gap)
+    let col = nako.ui.Column { at: at.middle(at.w, (height + gap) * n.to_f32() - gap), gap }
+    for j in 0..n {
+        let cell = col.next(height)
+        let index = shown.get(j) ?? 0
+        let id = s.button_id(skin)
+        let label = "Back to menu"
+        let msg: Msg = .Home
+        if menu {
+            let c = s.project.menu.choices[index]
+            if !c.button.is_empty() { id = c.button.clone() }
+            label = c.name(index)
+            msg = .OptionClick { id: id.clone(), menu, index }
+        } else if !shown.is_empty() {
+            let r = s.project.screens[i].choices[index]
+            if !r.button.is_empty() { id = r.button.clone() }
+            label = if r.label.trim().is_empty() { "Next" } else { r.label.clone() }
+            msg = .OptionClick { id: id.clone(), menu, index }
+        }
+        if !s.editing { s.rows.push(cell) }
+        s.skin_button(cell, id, label, s.selected == j, move msg)
+    }
+}
+
+pub fn App.dialogue_lines(mut s: App, at: nako.ui.Spot, text: str, lines: Vec<(u64, u64)>, pt: f32) {
+    let end = s.spoken(text)
+    let count = std.f32.max(1.0, lines.len().to_f32())
+    let step = std.f32.min(pt * 1.125, at.h / count)
+    let size = step / 1.125
+    let col = nako.ui.Column { at: at.middle(at.w, step * count), gap: 0.0 }
+    for (start, stop) in lines {
+        if start >= end { break }
+        let row = col.next(step)
+        row.y -= size * 0.065
+        s.paper.write(row, text[start..std.num.min(stop, end)].clone(), nako.ui.Type { size, ink: 0xffffff, face: JERSEY })
+    }
+}
+
+priv fn App.dialogue_box(mut s: App, at: nako.ui.Spot, phrase: str, skin: str) {
+    let text = phrase.replace("*", "")
+    let textured = s.texture(at, skin, false)
+    if !s.editing { s.paper.press(at, "Read dialogue", 0.0, false, .None, .Control { key: .Read }) }
+    if !textured {
+        s.paper.picture(at, PANEL, "")
+        let room = at.middle(at.w * 0.90, at.h * 0.78)
+        let pt = std.f32.min(32.0, std.f32.min(at.h * 0.32, at.w * 0.065))
+        s.dialogue_lines(room, text, s.wrap(text, room.w, pt), pt)
+        return
+    }
+    let end = s.spoken(text)
+    let pt = std.f32.min(26.0, std.f32.min(at.h * 0.3, at.w * 0.055))
+    let lines = s.text.lines(text, nako.ui.MEDIUM, pt, at.w * 0.89)
+    let size = std.f32.min(pt, at.h * 0.70 / std.f32.max(1.0, lines.len().to_f32()))
+    let h = size * 1.24
+    let y = at.y + (at.h - h * lines.len().to_f32()) * 0.5
+    for (start, stop) in lines {
+        if start >= end { break }
+        let row = nako.ui.spot(at.x + at.w * 0.05, y, at.w * 0.90, h)
+        s.paper.write(row, text[start..std.num.min(stop, end)].clone(), nako.ui.Type { size, ink: s.skin_ink(skin), face: nako.ui.MEDIUM })
+        y += h
+    }
+}
+
+pub fn App.scene_art(s: App, i: u64) -> str {
+    if s.run is .Some(r) { return r.scene.clone() }
+    s.project.screens[i].scene.clone()
+}
+
+pub fn App.scene_pose(s: App, i: u64) -> str {
+    if s.run is .Some(r) && !r.pose.is_empty() { return r.pose.clone() }
+    let pose = s.project.screens[i].pose
+    pose.clone()
+}
+
+pub fn App.layout(mut s: App, at: nako.ui.Spot, clip: nako.ui.Spot, index: u64, i: u64) {
+    let menu = s.project.templates[index].screen == "menu"
+    if !menu && s.project.screens[i].kind == "canvas" {
+        s.paper.open(clip)
+        s.paper.block(at, CANVAS, 0.0)
+    } else { s.backdrop(at, at.w < at.h * 1.08, clip) }
+    let panel: Option<nako.ui.Spot> = .None
+    let custom = false
+    for l in s.project.templates[index].layers.clone() {
+        if !s.active(l.when) { continue }
+        if s.reader.hidden && l.kind != "art" && l.kind != "expression" { continue }
+        let cell = nako.ui.spot(at.x + at.w * l.x.to_f32() / 100.0, at.y + at.h * l.y.to_f32() / 100.0, at.w * l.w.to_f32() / 100.0, at.h * l.h.to_f32() / 100.0)
+        s.paper.open(clip)
+        match l.kind {
+            "art" => {
+                let id = if !l.source.is_empty() { l.source.clone() } else if menu { s.events.menu.scene.clone() } else { s.scene_art(i) }
+                if !id.is_empty() { s.paper.picture(cell, "cover:${s.asset_key(id)}", "") }
+            }
+            "expression" => {
+                if !l.source.is_empty() { s.paper.picture(cell, "fit:${s.asset_key(l.source)}", "") }
+                else { let pose = s.scene_pose(i); if !pose.is_empty() { s.expression(cell, pose) } }
+            }
+            "dialogue" => s.dialogue_box(cell, s.project.screens[i].text.clone(), l.source)
+            "panel" => {
+                panel = .Some(cell)
+                custom = !l.source.is_empty()
+                if custom { s.paper.picture(cell, "pixel:${s.asset_key(l.source)}", "") }
+                else { s.paper.picture(cell, PANEL, "") }
+            }
+            "button" => {
+                let .Some(b) = s.project.button(l.source) else { continue }
+                let text = if l.text.is_empty() { s.project.buttons[b].label.clone() } else { l.text.clone() }
+                s.skin_button(cell, l.source, text, false, .Trigger { id: l.source.clone() })
+            }
+            "menu" | "choices" => s.options(cell, i, menu, l.source)
+            "text" if !custom && panel is .Some(box) && box.meets(cell) => {
+                s.pixel_caption(cell.middle(cell.w * 0.92, cell.h), l.text, std.f32.min(44.0, cell.h * 0.84), s.project.rgb(l.ink) ?? 0xffffff)
+            }
+            _ => {
+                let text = match l.kind { "title" => s.project.menu.title.clone(), "speaker" => s.project.screens[i].speaker.clone(), _ => l.text.clone() }
+                let pt = std.f32.min(if l.kind == "title" { 100.0 } else { 28.0 }, cell.h * 0.74)
+                if s.project.rgb(l.ink) is .Some(ink) { s.print_at(cell, text, pt, ink) }
+                else if custom && panel is .Some(box) && box.meets(cell) {
+                    let _ = centered(mut s.paper, cell, text, pt, if l.kind == "title" { 3 } else { nako.ui.SEMIBOLD }, 0xfff6e8)
+                } else { s.heading(cell, text, pt, 0xffffff) }
+            }
+        }
+    }
+    s.paper.open(clip)
+    if s.reader.hidden { s.paper.press(at, "Restore dialogue", 0.0, false, .None, .Control { key: .Read }) }
+}

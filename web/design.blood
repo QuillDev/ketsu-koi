@@ -1,0 +1,254 @@
+namespace ketsu
+
+pub const DESIGN: u64 = 8
+
+priv fn starter(id: str, menu: bool) -> ketsu.engine.Template {
+    if menu {
+        return ketsu.engine.Template { id: id.clone(), name: "Menu $id", screen: "menu", layers: [
+            ketsu.engine.Layer { kind: "art" },
+            ketsu.engine.Layer { kind: "title", x: 6, y: 16, w: 88, h: 16 },
+            ketsu.engine.Layer { kind: "menu", x: 20, y: 38, w: 60, h: 44 }
+        ] }
+    }
+    ketsu.engine.Template { id: id.clone(), name: "Story $id", layers: [
+        ketsu.engine.Layer { kind: "art" },
+        ketsu.engine.Layer { kind: "expression", x: 10, y: 2, w: 80, h: 55 },
+        ketsu.engine.Layer { kind: "speaker", x: 5, y: 44, w: 32, h: 6 },
+        ketsu.engine.Layer { kind: "dialogue", x: 5, y: 50, w: 90, h: 16 },
+        ketsu.engine.Layer { kind: "choices", x: 12, y: 68, w: 76, h: 22 }
+    ] }
+}
+
+pub fn App.show_workspace(mut s: App, view: Workspace) {
+    if view == s.view { return }
+    s.view = view
+    s.map.contacts.clear()
+    s.map.panned = false
+    s.picker = .None
+    s.draft = .None
+    s.response = ""
+    s.scroll.set("project", nako.ui.Offset {})
+    if view == .Project {
+        s.studio.tab = 0
+        let layout = if s.story { s.project.layout_for(s.line) } else { s.project.template(s.project.menu.layout) }
+        if layout is .Some(i) && s.studio.template != i { s.studio.template = i; s.studio.layer = 0 }
+    }
+}
+
+priv fn App.design_tab(mut s: App, tab: u64) {
+    s.studio.tab = tab
+    s.picker = .None
+    s.scroll.set("project", nako.ui.Offset {})
+}
+
+priv fn App.remove_design(mut s: App, what: str) {
+    let p = s.project.clone()
+    let d = s.studio.clone()
+    match what {
+        "remove asset" => { let _ = p.assets.remove(d.asset) catch { NotFound { .. } => return }; d.asset = 0 }
+        "remove button" => { let _ = p.buttons.remove(d.button) catch { NotFound { .. } => return }; d.button = 0 }
+        "remove layout" => { let _ = p.templates.remove(d.template) catch { NotFound { .. } => return }; d.template = 0; d.layer = 0 }
+        _ => return
+    }
+    if !p.problem().is_empty() { s.notice = "Still in use. Unlink it before removing."; return }
+    s.project = move p
+    s.studio = move d
+    if what == "remove asset" { s.refresh_assets(); s.reset_catalog() }
+    s.design_tab(s.studio.tab)
+}
+
+pub fn App.design_action(mut s: App, op: str) {
+    s.notice = ""
+    let d = s.studio.clone()
+    let t = d.template
+    match op {
+        "package" => { s.design_tab(0); return }
+        "buttons" => { s.design_tab(1); return }
+        "layouts" => { s.design_tab(2); return }
+        "events" => { s.design_tab(3); return }
+        "upload" => {
+            s.scroll.set("project", nako.ui.Offset {})
+            if d.kind == "color" { s.new_color(s.project.accent_rgb(), false) }
+            else { s.upload(Upload { kind: d.kind.clone() }) }
+            return
+        }
+        "register" | "cancel upload" => { s.finish_upload(op == "register"); return }
+        "replace" => {
+            let a = s.project.assets[d.asset]
+            s.upload(Upload { kind: a.kind.clone(), replacing: a.id.clone() })
+            return
+        }
+        "toggle" | "stop" => { s.playback(op, 0.0); return }
+        "remove asset" | "remove button" | "remove layout" => s.remove_design(op)
+        "new button" => {
+            if s.project.buttons.len() >= 64 { return }
+            let id = s.project.next_id("button")
+            s.studio.button = s.project.buttons.len()
+            s.project.buttons.push(ketsu.engine.Button { id, label: "Button ${s.studio.button + 1}" })
+            s.store_draft()
+            return
+        }
+        "skin" => {
+            let id = s.project.buttons[d.button].id.clone()
+            s.project.skin = if s.project.skin == id { "" } else { id }
+        }
+        "story" | "menu" | "copy" => {
+            if s.project.templates.len() >= 32 { return }
+            let id = s.project.next_id("layout")
+            let layout = if op == "copy" { ketsu.engine.Template { id, name: ketsu.engine.plain("Copy of ${s.project.templates[t].name}", 42), ..s.project.templates[t].clone() } } else { starter(id, op == "menu") }
+            s.studio.template = s.project.templates.len()
+            s.studio.layer = 0
+            s.project.templates.push(move layout)
+            s.design_tab(2)
+        }
+        "base" => {
+            let layout = s.project.templates[t]
+            if layout.screen == "menu" { s.project.menu.layout = if s.project.menu.layout == layout.id { "" } else { layout.id.clone() } }
+            else { s.project.base = if s.project.base == layout.id { "" } else { layout.id.clone() } }
+        }
+        "add layer" => {
+            let n = s.project.templates[t].layers.len()
+            if n >= 48 { return }
+            s.project.templates[t].layers.push(ketsu.engine.Layer { kind: "text", x: 25, y: 25, w: 50, h: 10, text: "Text" })
+            s.studio.layer = n
+        }
+        "remove layer" => {
+            let _ = s.project.templates[t].layers.remove(d.layer) catch { NotFound { .. } => return }
+            s.studio.layer = if d.layer > 0 { d.layer - 1 } else { 0 }
+        }
+        "add event" | "another" => {
+            if s.project.events.len() >= 256 { return }
+            let b = if op == "another" { ketsu.engine.Binding { action: "sound", value: "", ..s.project.events[d.event].clone() } } else { ketsu.engine.Binding { on: "click", action: "sound" } }
+            s.studio.event = s.project.events.len()
+            s.project.events.push(move b)
+        }
+        "remove event" => {
+            let _ = s.project.events.remove(d.event) catch { NotFound { .. } => return }
+            s.studio.event = if d.event > 0 { d.event - 1 } else { 0 }
+        }
+        "up" | "down" => {
+            let i = if d.tab == 2 { d.layer } else { d.event }
+            if i == 0 && op == "up" { return }
+            let j = if op == "up" { i - 1 } else { i + 1 }
+            if d.tab == 2 {
+                if j >= s.project.templates[t].layers.len() { return }
+                s.project.templates[t].layers.swap(i, j)
+                s.studio.layer = j
+            } else {
+                if j >= s.project.events.len() { return }
+                s.project.events.swap(i, j)
+                s.studio.event = j
+            }
+        }
+        _ => return
+    }
+    s.persist()
+}
+
+pub fn App.design_choose(mut s: App, id: str) {
+    let d = s.studio
+    let i = std.num.parse_u64(id) ?? 0
+    let t = d.template
+    let j = d.layer
+    let e = d.event
+    if d.field.starts_with("target-") { s.target_choose(d.field.clone(), id); return }
+    match d.field {
+        "Accent" => {
+            if s.project.has("color", id) { s.project.menu.accent_color = id.clone() }
+            else { s.project.menu.accent_color = ""; s.project.menu.accent = i }
+        }
+        "Background" => {
+            s.project.menu.background = ""
+            if id == "@custom" { s.project.menu.backdrop = ketsu.engine.CUSTOM }
+            else if s.project.has("art", id) { s.project.menu.background = id.clone() }
+            else { s.project.menu.backdrop = 0 }
+        }
+        "kind" => { s.studio.kind = id.clone(); return }
+        "button" => { s.studio.button = s.project.button(id) ?? 0; return }
+        "layout" => { s.studio.template = s.project.template(id) ?? 0; s.studio.layer = 0; s.design_tab(2); return }
+        "layer" => { s.studio.layer = i; return }
+        "event" => { s.studio.event = i; return }
+        "menu button" => { if s.expanded is .Some(k) { s.project.menu.choices[k].button = id.clone() } }
+        "choice button" => { if s.route is .Some(k) { s.project.screens[s.line].choices[k].button = id.clone() } }
+        "story layout" => s.project.screens[s.line].layout = id.clone()
+        "normal" => s.project.buttons[d.button].normal = id.clone()
+        "hover" => s.project.buttons[d.button].hover = id.clone()
+        "pressed" => s.project.buttons[d.button].pressed = id.clone()
+        "disabled" => s.project.buttons[d.button].disabled = id.clone()
+        "layer kind" => {
+            if s.project.templates[t].layers[j].kind == id { return }
+            s.project.templates[t].layers[j].kind = id.clone()
+            s.project.templates[t].layers[j].source = ""
+            s.project.templates[t].layers[j].text = ""
+        }
+        "source" => s.project.templates[t].layers[j].source = id.clone()
+        "ambience" => s.project.assets[d.asset].ambience = id.clone()
+        "on" => {
+            if s.project.events[e].on == id { return }
+            s.project.events[e].on = id.clone()
+            s.project.events[e].target = ""
+            if !ketsu.engine.action_allowed(id, s.project.events[e].action) {
+                s.project.events[e].action = "sound"
+                s.project.events[e].value = ""
+            }
+        }
+        "target" => s.project.events[e].target = id.clone()
+        "action" => {
+            if s.project.events[e].action == id { return }
+            s.project.events[e].action = id.clone()
+            s.project.events[e].value = ""
+        }
+        "value" => s.project.events[e].value = id.clone()
+        _ => return
+    }
+    if d.field == "choice button" || d.field == "story layout" { s.persist_line() } else { s.persist() }
+}
+
+// A half-typed color would make the draft invalid, so keep the last good one.
+priv fn color_text(text: str, last: str) -> str {
+    let value = text.trim()
+    if value.is_empty() || ketsu.engine.color_value(value).is_some() { value.clone() } else { last.clone() }
+}
+
+pub fn App.design_type(mut s: App, key: str, text: str) {
+    let d = s.studio
+    let t = d.template
+    let i = d.layer
+    let n = std.num.min(256, std.num.parse_u64(text) ?? 0)
+    match key {
+        "design-id" => { s.file.id = ketsu.engine.plain(text, 57); return }
+        "design-display" => { s.file.name = ketsu.engine.plain(text, 42); return }
+        "design-asset" => {
+            s.project.assets[d.asset].name = ketsu.engine.plain(text, 42)
+            // A rename can stop matching the search mid-keystroke. Keep the editor open.
+            if !s.studio.query.is_empty() && !in_catalog(s.catalog_rows()) { s.reset_catalog() }
+            s.store_draft()
+            return
+        }
+        "design-label" => s.project.buttons[d.button].label = ketsu.engine.plain(text, 40)
+        "design-slice" => s.project.buttons[d.button].slice = n
+        "design-ink" => s.project.buttons[d.button].ink = color_text(text, s.project.buttons[d.button].ink)
+        "design-layer-ink" => s.project.templates[t].layers[i].ink = color_text(text, s.project.templates[t].layers[i].ink)
+        "design-enabled" => s.project.buttons[d.button].when = ketsu.engine.plain(text, 64)
+        "design-name" => s.project.templates[t].name = ketsu.engine.plain(text, 42)
+        "design-text" => s.project.templates[t].layers[i].text = ketsu.engine.plain(text, 80)
+        "design-visible" => s.project.templates[t].layers[i].when = ketsu.engine.plain(text, 64)
+        "design-requires" => s.project.events[d.event].when = ketsu.engine.plain(text, 64)
+        "design-flags" => s.project.events[d.event].value = ketsu.engine.plain(text, 64)
+        "design-link" => s.project.events[d.event].value = ketsu.engine.plain(text, 200)
+        "design-x" | "design-y" | "design-w" | "design-h" => {
+            let l = s.project.templates[t].layers[i].clone()
+            match key {
+                "design-x" => l.x = std.num.min(n, 99)
+                "design-y" => l.y = std.num.min(n, 99)
+                "design-w" => l.w = std.num.max(1, n)
+                _ => l.h = std.num.max(1, n)
+            }
+            l.w = std.num.min(l.w, 100 - l.x)
+            l.h = std.num.min(l.h, 100 - l.y)
+            s.project.templates[t].layers[i] = move l
+        }
+        _ => return
+    }
+    s.persist()
+}

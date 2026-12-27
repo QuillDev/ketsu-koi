@@ -1,0 +1,136 @@
+namespace ketsu.engine
+
+pub const MAX_LINES: u64 = 128
+pub const MAX_ROUTES: u64 = 4
+pub const MAX_IMAGE: u64 = 1800000
+pub const MAX_PROJECT: u64 = 20000000
+
+// All references use stable ids, never the position of a screen in the editor.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Project {
+    pub format: str
+    pub version: u64
+    pub id: str
+    pub menu: Menu
+    @std.Json(omit_empty) pub jumps: Vec<Jump> = []
+    @std.Json(omit_empty) pub base: str = ""
+    @std.Json(omit_empty) pub skin: str = ""
+    @std.Json(omit_empty) pub buttons: Vec<Button> = []
+    @std.Json(omit_empty) pub templates: Vec<Template> = []
+    @std.Json(omit_empty) pub events: Vec<Binding> = []
+    @std.Json(rename: "dialogue", omit_empty) legacy_lines: Vec<Screen> = []
+    pub screens: Vec<Screen> = []
+    @std.Json(omit_empty) pub assets: Vec<Asset> = []
+    pub next_line: u64 = 1
+    // Keep the embedded raster last and wrap its base64 so Git can diff the rest normally.
+    pub image: Vec<str> = []
+}
+
+pub fn Project.new() -> Project {
+    Project { format: "ketsu-koi", version: 2, id: "two-doors", menu: Menu {}, screens: demo() }
+}
+
+pub fn Project.export(p: Project) -> str { "${std.json.encode_pretty(p)}\n" }
+
+pub fn Project.embed(mut p: Project, data: str) {
+    p.image.clear()
+    let at = 0u64
+    while at < data.len() {
+        let end = std.num.min(data.len(), at + 1024)
+        p.image.push(data[at..end].clone())
+        at = end
+    }
+    p.menu.background = ""
+    p.menu.backdrop = CUSTOM
+}
+
+pub fn Project.index(p: Project, id: str) -> Option<u64> {
+    for i in 0..p.screens.len() { if p.screens[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn identifier(id: str) -> bool {
+    if id.is_empty() || id.len() > 56 { return false }
+    for c in id.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') { return false }
+    }
+    true
+}
+
+pub fn valid_image(data: str) -> bool {
+    if data.len() > MAX_IMAGE || !(data.starts_with("data:image/webp;base64,") || data.starts_with("data:image/jpeg;base64,") || data.starts_with("data:image/png;base64,")) { return false }
+    valid_payload(data)
+}
+
+pub fn valid_payload(data: str) -> bool {
+    let at = data.find(",") ?? 0
+    for i in at + 1..data.len() {
+        let c = data.byte(i).to_u32()
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '=') { return false }
+    }
+    data.len() > at + 8
+}
+
+pub fn Project.decode(data: str) -> Project fails { std.json.Bad } {
+    let p = std.json.decode<Project>(data)?
+    if p.version == 1 && p.screens.is_empty() && !p.legacy_lines.is_empty() {
+        p.screens = std.mem.take(mut p.legacy_lines)
+        p.version = 2
+    }
+    p
+}
+
+pub fn Project.read(data: str) -> Option<Project> {
+    if data.len() > MAX_PROJECT { return .None }
+    let p = Project.decode(data) catch { std.json.Bad { .. } => return .None }
+    if !p.problem().is_empty() { return .None }
+    .Some(p)
+}
+
+pub fn Project.problem(p: Project) -> str {
+    if p.format != "ketsu-koi" || p.version != 2 || !p.legacy_lines.is_empty() { return "expected ketsu-koi v2 screens or v1 dialogue" }
+    if !identifier(p.id) || !p.menu.valid() { return "invalid project id or menu" }
+    if p.image.is_empty() {
+        if p.menu.backdrop == CUSTOM { return "missing menu image" }
+    } else if !valid_image(std.text.join(p.image, "")) { return "invalid menu image" }
+    if p.screens.is_empty() || p.screens.len() > MAX_LINES { return "expected 1..$MAX_LINES screens" }
+    for i in 0..p.screens.len() {
+        let line = p.screens[i]
+        if !identifier(line.id) || (p.index(line.id) ?? MAX_LINES) != i { return "screen $i: invalid or duplicate id '${line.id}'" }
+        if !includes(["dialogue", "canvas"], line.kind) || line.choices.len() > MAX_ROUTES || line.triggers.len() > MAX_TRIGGERS { return "${line.id}: invalid kind or too many choices/triggers" }
+        if plain(line.speaker, 32) != line.speaker || plain(line.text, 180) != line.text { return "${line.id}: invalid speaker or text" }
+        for j in 0..line.choices.len() {
+            let issue = p.route_problem(line.choices[j])
+            if !issue.is_empty() { return "${line.id} choice:$j: $issue" }
+        }
+        let ids: Vec<str> = []
+        for t in line.triggers {
+            if !t.valid() || ids.contains(t.id) { return "${line.id}: invalid or duplicate trigger '${t.id}'" }
+            ids.push(t.id.clone())
+            let issue = p.route_problem(t.action)
+            if !issue.is_empty() { return "${line.id} trigger ${t.id}: $issue" }
+        }
+    }
+    for b in p.events { if b.action == "goto" && !b.value.is_empty() && p.index(b.value).is_none() { return "${b.on} ${b.target}: missing screen '${b.value}'" } }
+    if !p.valid_design() { return "invalid asset, template, button or event reference" }
+    if !p.valid_stage() { return "invalid artwork, pose, cue or redirect" }
+    ""
+}
+
+pub fn Project.legacy(data: str) -> Option<Project> {
+    if data.len() > 24000 { return .None }
+    let root = std.json.Cursor.new(data)
+    if (try root.field("choices")).is_err() || (try root.field("format")).is_ok() { return .None }
+    let menu = std.json.decode<Menu>(data) catch { std.json.Bad { .. } => return .None }
+    if !menu.valid() || !menu.background.is_empty() || !menu.accent_color.is_empty() || menu.backdrop >= CUSTOM { return .None }
+    let old = Menu {}
+    for one in mut menu.choices {
+        for standard in old.choices {
+            if one.response == standard.response { one.action = standard.action.clone() }
+        }
+    }
+    .Some(Project { menu, ..Project.new() })
+}
+
+pub fn Project.first(p: Project) -> Run { Run { line: p.screens[0].id.clone(), scene: p.screens[0].scene.clone() } }

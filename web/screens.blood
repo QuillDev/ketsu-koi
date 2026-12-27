@@ -1,0 +1,67 @@
+namespace ketsu
+
+pub fn App.canvas(mut s: App, at: nako.ui.Spot, i: u64) {
+    s.paper.open(at)
+    s.paper.block(at, CANVAS, 0.0)
+    let scene = s.scene_art(i)
+    if !scene.is_empty() { s.paper.picture(at, "cover:${s.asset_key(scene)}", "") }
+    let pose = s.scene_pose(i)
+    if !pose.is_empty() { s.expression(at, pose) }
+}
+
+// Preview a shared template without changing which screen Play and the inspector use.
+pub fn App.preview_story(s: App) -> bool {
+    if s.view == .Project && s.studio.tab == 0 { return false }
+    if s.view == .Project && s.studio.tab == 2 && s.project.templates.get_view(s.studio.template) is .Some(t) {
+        return t.screen == "story"
+    }
+    s.story
+}
+
+// Preview entry effects without sending them to the player. When inspecting a
+// conditional item, show the screen with that item's requirements satisfied.
+pub fn App.preview(mut s: App, at: nako.ui.Spot) {
+    if !s.preview_story() || s.project.screens[s.line].kind != "canvas" { s.stage(at); return }
+    let out = ketsu.engine.Outcome {}
+    let run = s.project.open_run(s.line, "", mut out)
+    if s.view == .Project {
+        if s.studio.tab == 2 && s.project.templates.get_view(s.studio.template) is .Some(t) && t.layers.get_view(s.studio.layer) is .Some(layer) {
+            run.apply(layer.when)
+        }
+    } else if s.trigger is .Some(j) && s.project.screens[s.line].triggers.get_view(j) is .Some(t) {
+        if s.project.button(t.action.button) is .Some(b) { run.apply(s.project.buttons[b].when) }
+        run.apply(t.action.when)
+    } else if s.route is .Some(j) && s.project.screens[s.line].choices.get_view(j) is .Some(route) {
+        run.apply(route.when)
+    }
+    let previous = std.mem.replace(mut s.run, .Some(move run))
+    s.stage(at)
+    s.run = move previous
+}
+
+// Targets sit on top of the template, in paint order. Only outline the
+// invisible region being edited, never in the game or its thumbnails.
+pub fn App.targets(mut s: App, at: nako.ui.Spot, i: u64) {
+    if s.reader.hidden { return }
+    let outline: Option<nako.ui.Spot> = .None
+    for j in 0..s.project.screens[i].triggers.len() {
+        let t = s.project.screens[i].triggers[j].clone()
+        if t.on != "click" { continue }
+        if s.run is .Some(r) && !r.can_click(s.project, t) { continue }
+        let cell = nako.ui.spot(at.x + at.w * t.x.to_f32() / 100.0, at.y + at.h * t.y.to_f32() / 100.0, at.w * t.w.to_f32() / 100.0, at.h * t.h.to_f32() / 100.0)
+        if t.hidden && s.editing {
+            if s.view == .Preview && s.trigger == .Some(j) { outline = .Some(cell) }
+            continue
+        }
+        let name = if t.action.label.is_empty() { t.id.clone() } else { t.action.label.clone() }
+        let msg = Msg.Touch { id: t.id.clone() }
+        s.paper.open(at)
+        if t.hidden { s.paper.press(cell, name, 0.0, false, .None, msg) }
+        else { s.skin_button(cell, t.action.button, name, false, msg) }
+    }
+    if outline is .Some(cell) { s.paper.picture(cell, "slice:16:target-frame.png", "") }
+    if !s.editing && s.events.fade > 0.0 {
+        s.paper.open(at)
+        s.paper.shade(at, 0x000000, std.f32.clamp(1.0 - (s.reader.now - s.events.fade_at) / s.events.fade, 0.0, 1.0))
+    }
+}

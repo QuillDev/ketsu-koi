@@ -1,0 +1,68 @@
+namespace ketsu
+
+pub const COLOR: u64 = 9
+priv const PRESETS: [str; 5] = ["Crimson", "Blossom", "Gold", "Ice", "Lilac"]
+
+pub fn App.accent(mut s: App, at: nako.ui.Spot) {
+    let row = nako.ui.Row { at }
+    title(mut s.paper, row.next(85.0), "Accent")
+    let pick = row.last(96.0)
+    let key = s.project.menu.accent_color
+    let rgb = s.project.accent_rgb()
+    let text = if key.is_empty() { PRESETS[s.project.menu.accent].clone() } else { s.describe("color", key) }
+    let open = s.picker == .Some(DESIGN) && s.studio.field == "Accent"
+    s.paper.dropdown(row.rest(), nako.ui.Dropdown { label: "Accent", text, swatch: .Some(rgb), is_open: open }, .Choose { field: "Accent", options: "color", current: key.clone() })
+    s.paper.button(pick, nako.ui.Button { label: "Pick color" }, .PickColor { rgb })
+    if open || s.picker == .Some(COLOR) { s.anchor = at }
+}
+
+pub fn App.palette(s: App, current: str) -> Vec<nako.ui.Choice<Msg>> {
+    let rows: Vec<nako.ui.Choice<Msg>> = []
+    for a in s.project.assets {
+        if a.kind != "color" { continue }
+        rows.push(nako.ui.Choice<Msg> { label: s.describe("color", a.id), detail: a.id.clone(), swatch: ketsu.engine.color_value(a.data), is_current: a.id == current, msg: .Select { id: a.id.clone() } })
+    }
+    for i in 0..PRESETS.len() {
+        let label = PRESETS[i].clone()
+        let detail = "builtin.color.${nako.ui.lower_case(label)}"
+        rows.push(nako.ui.Choice<Msg> { label, detail, swatch: .Some(ketsu.engine.COLORS[i]), is_current: current.is_empty() && s.project.menu.accent == i, msg: .Select { id: "$i" } })
+    }
+    rows
+}
+
+pub fn App.color_field(mut s: App, at: nako.ui.Spot, data: str) {
+    let rgb = ketsu.engine.color_value(data) ?? 0u32
+    let row = nako.ui.Row { at }
+    title(mut s.paper, row.next(85.0), "Color")
+    let open = s.picker == .Some(COLOR)
+    s.paper.dropdown(row.rest(), nako.ui.Dropdown { label: "Color", text: data.clone(), swatch: .Some(rgb), is_open: open }, .PickColor { rgb })
+    if open { s.anchor = at }
+}
+
+pub fn App.show_color(mut s: App) {
+    s.scroll.areas.clear()
+    s.paper.is_still = false
+    let actions = nako.ui.ColorActions<Msg> { close: .CloseList, apply: .ApplyColor }
+    if s.view != .Assets && s.file.data.is_empty() && s.project.assets.len() < 64 { actions.save = .Some(.SaveColor) }
+    s.paper.color_popup(s.window, s.anchor, "hex", mut s.color, actions)
+}
+
+pub fn App.apply_color(mut s: App, save: bool) {
+    if s.picker != .Some(COLOR) { return }
+    let .Some(rgb) = s.color.rgb() else { return }
+    let hex = nako.ui.color_hex(rgb)
+    s.picker = .None
+    if save { s.new_color(rgb, true); return }
+    if s.view == .Assets {
+        if !s.file.data.is_empty() { s.file.data = hex; return }
+        s.project.assets[s.studio.asset].data = hex
+    } else { s.project.menu.accent_color = hex }
+    s.persist()
+}
+
+pub fn App.game_accent(s: App) -> u32 {
+    if s.editing && s.view == .Preview && s.picker == .Some(COLOR) {
+        if s.color.rgb() is .Some(rgb) { return rgb }
+    }
+    s.project.accent_rgb()
+}

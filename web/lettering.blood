@@ -1,0 +1,10 @@
+namespace ketsu
+
+pub const JERSEY: u8 = 4
+
+pub fn inset(at: nako.ui.Spot, d: f32) -> nako.ui.Spot { at.middle(at.w - 2.0 * d, at.h - 2.0 * d) }
+
+pub fn App.print_at(mut s: App, at: nako.ui.Spot, text: str, pt: f32, ink: u32) {
+    let size = std.f32.min(pt, at.w / std.f32.max(1.0, s.jersey.width(text, 0, 1.0)))
+    s.paper.write(nako.ui.spot(at.x, at.y - size * 0.065, at.w, at.h), text, nako.ui.Type { size, ink, face: JERSEY, align: .Center })
+}

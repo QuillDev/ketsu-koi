@@ -1,0 +1,150 @@
+namespace koi
+
+priv const HELP: str = """
+koi inspect GAME [SCREEN]       project and links, or one screen
+koi asset GAME KIND ID FILE    add or replace art, expression, texture or audio
+koi patch GAME EDITS            checked project to stdout (EDITS may be -)
+koi check GAME                  reachable paths and broken branches
+koi play GAME [OPTIONS] [STEP ...]
+koi render GAME OUTPUT.png [OPTIONS] [STEP ...]
+OPTIONS: --from SCREEN --flags key,!used
+STEP: choice:0 click:door button:bell wait:5000
+"""
+
+@derive(std.Json)
+priv struct Summary {
+    id: str
+    kind: str
+    text: str
+    ending: str
+    links: Vec<ketsu.engine.Link>
+}
+
+@derive(std.Json)
+priv struct Overview {
+    id: str
+    start: str
+    jumps: Vec<ketsu.engine.Jump>
+    screens: Vec<Summary> = []
+    assets: Vec<str>
+    templates: Vec<ketsu.engine.Template>
+    buttons: Vec<ketsu.engine.Button>
+    menu: ketsu.engine.Menu
+    base: str
+    skin: str
+    events: Vec<ketsu.engine.Binding>
+}
+
+@derive(std.Json)
+priv struct Frame {
+    step: str
+    screen: str
+    flags: Vec<str>
+    scene: str
+    pose: str
+    ending: str
+    available: Vec<str>
+    effects: ketsu.engine.Outcome
+}
+
+priv fn frame(p: ketsu.engine.Project, r: ketsu.engine.Run, step: str, result: ketsu.engine.Outcome) -> Frame {
+    let s = p.screens[p.index(r.line) ?? 0]
+    Frame { step: step.clone(), screen: r.line.clone(), flags: r.flags.clone(), scene: r.scene.clone(), pose: if r.pose.is_empty() { s.pose.clone() } else { r.pose.clone() }, ending: s.ending.clone(), available: if result.command == "menu" { [] } else { r.inputs(p) }, effects: result.clone() }
+}
+
+priv fn reject(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(message)
+    2
+}
+
+priv fn project(data: str) -> Result<ketsu.engine.Project, str> {
+    if data.len() > ketsu.engine.MAX_PROJECT { return .Err("project too large") }
+    let p = ketsu.engine.Project.decode(data) catch { std.json.Bad { at, field, expected, .. } => return .Err("project byte $at (${field ?? "root"}): expected $expected") }
+    let issue = p.problem()
+    if issue.is_empty() { .Ok(p) } else { .Err(issue) }
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if args.is_empty() || args[0] == "--help" { std.sys.Stdio.write_out("$HELP\n")?; return 0 }
+    if args.len() < 2 { return reject(HELP) }
+    let op = args[0]
+    let input = std.sys.Fs.read_text(args[1])?
+    let p = match project(input) { .Ok(v) => v.clone(), .Err(msg) => return reject(msg) }
+    match op {
+        "check" if args.len() == 2 => {
+            let report = p.audit(10000)
+            std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+            if !report.clean() { return 1 }
+        }
+        "inspect" if args.len() == 3 => {
+            let .Some(i) = p.index(args[2]) else { return reject("unknown screen '${args[2]}'") }
+            std.sys.Stdio.write_out("${std.json.encode_pretty(p.screens[i])}\n")?
+        }
+        "inspect" if args.len() == 2 => {
+            let report = Overview {
+                id: p.id.clone(), start: p.screens[0].id.clone(), jumps: p.jumps.clone(), templates: p.templates.clone(),
+                buttons: p.buttons.clone(), menu: p.menu.clone(), base: p.base.clone(), skin: p.skin.clone(),
+                events: p.events.clone(), assets: ["${a.kind}:${a.id}" for a in p.assets]
+            }
+            for i in 0..p.screens.len() {
+                let s = p.screens[i]
+                report.screens.push(Summary { id: s.id.clone(), kind: s.kind.clone(), text: s.text.clone(), ending: s.ending.clone(), links: p.links(i) })
+            }
+            std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+        }
+        "asset" if args.len() == 5 => {
+            let a = match media(args[2], args[3], args[4])? { .Ok(v) => v.clone(), .Err(msg) => return reject(msg) }
+            if p.asset(a.id) is .Some(i) {
+                if p.assets[i].kind != a.kind { return reject("cannot change asset kind") }
+                p.assets[i].data = a.data.clone()
+            } else { p.assets.push(a) }
+            let issue = p.problem()
+            if !issue.is_empty() { return reject(issue) }
+            let output = p.export()
+            if output.len() > ketsu.engine.MAX_PROJECT { return reject("project too large") }
+            std.sys.Stdio.write_out(output)?
+        }
+        "patch" if args.len() == 3 => {
+            let batch = if args[2] == "-" { std.sys.Stdio.read_all_bytes(ketsu.engine.MAX_PROJECT)?.to_str()? } else { std.sys.Fs.read_text(args[2])? }
+            if batch.len() > ketsu.engine.MAX_PROJECT { return reject("patch too large") }
+            let data = match patch(p, batch) { .Ok(v) => v.clone(), .Err(msg) => return reject(msg) }
+            let output = match project(data) { .Ok(v) => v.export(), .Err(msg) => return reject(msg) }
+            if output.len() > ketsu.engine.MAX_PROJECT { return reject("project too large") }
+            std.sys.Stdio.write_out(output)?
+        }
+        "play" | "render" => {
+            let i = 2u64
+            let start = 0u64
+            let flags = ""
+            while i + 1 < args.len() && args[i].starts_with("--") {
+                if args[i] == "--from" {
+                    let .Some(j) = p.index(args[i + 1]) else { return reject("unknown screen '${args[i + 1]}'") }
+                    start = j
+                } else if args[i] == "--flags" { flags = args[i + 1].clone() }
+                else { return reject(HELP) }
+                i += 2
+            }
+            let result = ketsu.engine.Outcome { accepted: true }
+            let r = p.open_run(start, flags, mut result)
+            let trace: Vec<Frame> = [frame(p, r, "start", result)]
+            for j in i..args.len() {
+                if result.command == "menu" { return reject("already at menu") }
+                result = r.step(p, args[j])
+                if !result.accepted { return reject("${r.line}: '${args[j]}' unavailable; expected ${std.json.encode(r.inputs(p))}") }
+                trace.push(frame(p, r, args[j], result))
+            }
+            if op == "render" {
+                if !result.command.is_empty() { return reject("render expects a screen, not '${result.command}'") }
+                std.sys.Stdio.write_out(std.json.encode(r))?
+            } else { std.sys.Stdio.write_out("${std.json.encode(trace)}\n")? }
+        }
+        _ => return reject(HELP)
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run(std.os.args()) catch { std.sys.IoError { .. } => reject("cannot read input or write output"), std.Malformed { .. } => reject("expected UTF-8") }
+    }
+}

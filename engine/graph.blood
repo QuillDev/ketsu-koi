@@ -1,0 +1,66 @@
+namespace ketsu.engine
+
+// Keep one node per screen, even when the story loops or several choices meet.
+@derive(Copy)
+pub struct Node {
+    pub depth: u64
+    pub row: f32 = 0.0
+}
+
+pub struct Branch {
+    pub from: u64
+    pub to: u64
+    pub labels: Vec<str> = []
+    pub shared: bool = true
+}
+
+pub struct Graph {
+    pub nodes: Vec<Node>
+    pub branches: Vec<Branch> = []
+    pub columns: u64 = 0
+    pub rows: u64 = 0
+}
+
+// Breadth first from the opening. Unlinked drafts get their own rows below it.
+pub fn Project.graph(p: Project) -> Graph {
+    let unseen = MAX_LINES
+    let graph = Graph { nodes: [Node { depth: unseen } for _ in p.screens] }
+    for root in 0..p.screens.len() {
+        if graph.nodes[root].depth != unseen { continue }
+        let queue: Vec<u64> = [root]
+        graph.nodes[root].depth = 0
+        let counts: Vec<u64> = []
+        let height = 0u64
+        let cursor = 0u64
+        while cursor < queue.len() {
+            let from = queue[cursor]
+            cursor += 1
+            let level = graph.nodes[from].depth
+            if counts.len() == level { counts.push(0) }
+            graph.nodes[from].row = counts[level].to_f32()
+            counts[level] += 1
+            height = std.num.max(height, counts[level])
+            let routes = p.links(from)
+            let first = graph.branches.len()
+            for link in routes {
+                let .Some(to) = p.index(link.next) else { continue }
+                if !link.shared && graph.nodes[to].depth == unseen {
+                    graph.nodes[to].depth = level + 1
+                    queue.push(to)
+                }
+                let edge = first
+                while edge < graph.branches.len() && graph.branches[edge].to != to { edge += 1 }
+                if edge == graph.branches.len() { graph.branches.push(Branch { from, to }) }
+                if !link.shared { graph.branches[edge].shared = false }
+                graph.branches[edge].labels.push(link.label.clone())
+            }
+        }
+        for i in queue {
+            let count = counts[graph.nodes[i].depth]
+            graph.nodes[i].row += graph.rows.to_f32() + (height - count).to_f32() * 0.5
+        }
+        graph.columns = std.num.max(graph.columns, counts.len())
+        graph.rows += height
+    }
+    graph
+}

@@ -1,0 +1,162 @@
+namespace ketsu
+
+pub const PLAY: str = "M5 3L21 12 5 21Z"
+pub const UP: str = "M6 15l6-6 6 6"
+pub const DOWN: str = "M6 9l6 6 6-6"
+priv const REPLY: str = "M21 14a3 3 0 0 1-3 3H9l-6 4V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3zM8 8h8m-8 4h4"
+pub const MINUS: str = "M6 6l12 12M6 18 18 6"
+pub const PLUS: str = "M12 5v14M5 12h14"
+
+priv const TOOLBAR: f32 = 56.0
+priv const FIRST_ROW: f32 = 179.0
+pub const ROW: f32 = 46.0
+
+priv fn action_height(action: str) -> f32 { if action == "message" { 162.0 } else { 92.0 } }
+
+pub fn App.expand(mut s: App, i: u64) {
+    s.expanded = .Some(i)
+    s.reveal(FIRST_ROW + (i + 1).to_f32() * ROW + action_height(s.project.menu.choices[i].action) + 9.0)
+}
+
+pub fn App.compose(mut s: App) {
+    s.is_dirty = false
+    s.player.shown = false
+    s.player.track = nako.ui.Spot {}
+    defer { if !s.player.shown { s.close_player() } }
+    s.scroll.areas.clear()
+    s.rows.clear()
+    s.events.targets.clear()
+    let theme = nako.ui.Theme.dark()
+    theme.accent = 0xfff8f7
+    s.paper = nako.ui.Paper<Msg> {
+        text: s.text.clone(), theme, draft: s.draft.clone(), is_touch: s.touch, has_host_marks: true,
+        pointer_x: s.paper.pointer_x, pointer_y: s.paper.pointer_y, is_still: s.picker.is_some()
+    }
+    let (w, h) = (s.window.w, s.window.h)
+    if !s.editing { s.stage(s.window); s.show_notice(s.window); return }
+    let top = if s.view == .Map && w < 660.0 { TOOLBAR + 46.0 } else { TOOLBAR }
+    let content = nako.ui.spot(0.0, top, w, std.f32.max(1.0, h - top))
+    let canvas = content
+    if s.view == .Preview || s.view == .Map {
+        let stacked = w < 780.0
+        let side = if stacked { w } else { std.f32.clamp(std.f32.round(w * 0.28), 342.0, 400.0) }
+        if stacked { canvas.h = std.f32.min(w * 0.5625, content.h * 0.33) } else { canvas.w -= side }
+        let y = if stacked { top + canvas.h } else { top }
+        if s.view == .Map { s.prepare_map(canvas) } else { s.preview(canvas) }
+        s.workspace()
+        s.editor(nako.ui.spot(w - side, y, side, h - y), stacked)
+        if s.view == .Map { s.story_map() }
+    } else {
+        s.workspace()
+        s.studio_view(content)
+    }
+    s.toolbar(top)
+    s.show_notice(canvas)
+    if s.picker == .Some(COLOR) { s.show_color() }
+    else if s.picker is .Some(target) { s.show_options(target) }
+}
+
+priv fn App.toolbar(mut s: App, height: f32) {
+    let bar = nako.ui.spot(0.0, 0.0, s.window.w, height)
+    s.paper.open(bar)
+    s.paper.block(bar, nako.ui.ACCENT, 0.0)
+    s.paper.block(nako.ui.spot(0.0, bar.h - 2.0, bar.w, 2.0), nako.ui.LINE, 0.0)
+    let compact = bar.w < 440.0
+    let pad = if compact { 8.0f32 } else { 16.0f32 }
+    let row = nako.ui.Row { at: nako.ui.spot(pad, 8.0, bar.w - pad * 2.0, 38.0), gap: if compact { 6.0 } else { 12.0 } }
+    if bar.w >= 840.0 { s.paper.write(row.next(120.0), "Ketsu Koi", nako.ui.Type { size: 28.0, ink: nako.ui.ON_ACCENT }) }
+    let play = row.last(if compact { 42.0 } else { 92.0 })
+    let views: [Msg; 4] = [.Show { view: .Preview }, .Show { view: .Map }, .Show { view: .Project }, .Show { view: .Assets }]
+    let picked = match s.view { .Preview => 0u64, .Map => 1, .Project => 2, .Assets => 3 }
+    let modes = row.next(std.f32.min(376.0, row.rest().w))
+    s.tabs(modes, nako.ui.Segments { label: "View", words: ["Preview", "Map", "Project", "Assets"], picked }, views)
+    if s.view == .Map {
+        s.map_tools(if height > TOOLBAR { nako.ui.spot((bar.w - 142.0) * 0.5, TOOLBAR - 2.0, 142.0, 38.0) } else { row.last(142.0) })
+    }
+    s.paper.button_named(play, nako.ui.Button { label: if compact { "" } else { "Play" }, icon: PLAY }, "Play", if s.story { .Start } else { .Play })
+}
+
+priv fn App.editor(mut s: App, at: nako.ui.Spot, stacked: bool) {
+    let pad = if at.w < 360.0 { 12.0f32 } else { 20.0f32 }
+    s.paper.open(at)
+    s.paper.block(at, nako.ui.PAPER, 0.0)
+    let edge = if stacked { nako.ui.spot(at.x, at.y, at.w, 2.0) } else { nako.ui.spot(at.x, at.y, 2.0, at.h) }
+    s.paper.block(edge, nako.ui.LINE, 0.0)
+    let col = nako.ui.Column { at: nako.ui.spot(at.x + pad, at.y, at.w - pad * 2.0, at.h), gap: 8.0 }
+    col.skip(12.0)
+    s.screen_picker(col.next(38.0))
+    let view = nako.ui.spot(at.x, col.y(), at.w, col.rest().h)
+    let extra = if s.expanded is .Some(i) { action_height(s.project.menu.choices[i].action) } else { 0.0f32 }
+    let height = if s.story { s.dialogue_height() } else { FIRST_ROW + s.project.menu.choices.len().to_f32() * ROW + extra + 9.0 }
+    let offset = s.scroll.area("editor", view, view.w, height)
+    s.paper.open(view)
+    let body = nako.ui.Column { at: nako.ui.spot(view.x + pad, view.y + 18.0 - offset.y, view.w - pad * 2.0, height), gap: 0.0 }
+    if s.story { s.dialogue_editor(mut body) } else { s.menu_editor(mut body) }
+    s.paper.scroll_bars(s.window, s.scroll)
+}
+
+priv fn App.menu_editor(mut s: App, mut col: nako.ui.Column) {
+    s.choose(col.next(38.0), "Background", Picker { field: "Background", options: "background" }, s.background_id())
+    col.skip(12.0)
+    s.accent(col.next(38.0))
+    col.skip(16.0)
+    s.paper.block(col.next(1.0), nako.ui.LINE, 0.0)
+    col.skip(12.0)
+    let buttons = nako.ui.Row { at: col.next(36.0) }
+    section(mut s.paper, buttons.next(140.0), "Buttons")
+    s.paper.button(buttons.last(84.0), nako.ui.Button { label: "Add", icon: PLUS, is_off: s.project.menu.choices.len() >= ketsu.engine.LIMIT }, .Add)
+    col.skip(8.0)
+    for i in 0..s.project.menu.choices.len() { s.choice(mut col, i) }
+}
+
+pub fn field(mut p: nako.ui.Paper<Msg>, at: nako.ui.Spot, input: nako.ui.TextField) {
+    let view = p.regions[p.regions.len() - 1].at
+    if !view.meets(at) { return }
+    let still = p.is_still
+    let visible = !still && p.holds(at)
+    p.open(view.cut(at))
+    // Shorten only the painted label. The browser must always receive the complete value.
+    let pad = if input.has_frame { 17.0f32 } else { 12.0f32 }
+    let room = at.middle(at.w - 2.0 * pad, at.h)
+    let short = p.short(input.text, input.size, nako.ui.REGULAR, room.w)
+    p.is_still = !visible || !input.has_frame || short != input.text
+    p.text_field(if input.has_frame { at } else { room }, nako.ui.TextField { text: short, ..input.clone() })
+    if visible && p.is_still {
+        p.entry(at, room, input.key, input.label, input.text, input.text, nako.ui.Type { size: input.size })
+    }
+    p.is_still = still
+    p.open(view)
+}
+
+priv fn App.choice(mut s: App, mut col: nako.ui.Column, i: u64) {
+    let row = nako.ui.Row { at: col.next(38.0), gap: 3.0 }
+    let number = i + 1
+    let n = s.project.menu.choices.len()
+    let open = s.expanded is .Some(index) && index == i
+    let remove = row.last(34.0)
+    let down = row.last(34.0)
+    let up = row.last(34.0)
+    let reply = row.last(38.0)
+    let text = row.rest()
+    s.paper.text_field(text, nako.ui.TextField { key: "button$i", label: "Button $number", text: s.project.menu.choices[i].label.clone(), hint: "Button $number" })
+    s.paper.button_named(reply, nako.ui.Button { label: "", icon: REPLY, is_on: open }, "Edit action $number", .Expand { index: i })
+    s.paper.button_named(up, nako.ui.Button { label: "", icon: UP, is_off: i == 0 }, "Move button $number up", .Move { index: i, to: if i == 0 { 0 } else { i - 1 } })
+    s.paper.button_named(down, nako.ui.Button { label: "", icon: DOWN, is_off: number == n }, "Move button $number down", .Move { index: i, to: number })
+    s.paper.button_named(remove, nako.ui.Button { label: "", icon: MINUS, is_off: n == 1 }, "Remove button $number", .Remove { index: i })
+    col.skip(8.0)
+    if open {
+        let action = s.project.menu.choices[i].action.clone()
+        let actions: [Msg; 3] = [.Action { index: i, action: "start" }, .Action { index: i, action: "load" }, .Action { index: i, action: "message" }]
+        let picked = if action == "start" { 0u64 } else if action == "load" { 1u64 } else { 2u64 }
+        let bar = col.next(38.0)
+        s.tabs(bar, nako.ui.Segments { label: "Action $number", words: ["Start", "Load", "Message"], picked }, actions)
+        col.skip(8.0)
+        s.choose(col.next(38.0), "Button", Picker { field: "menu button", options: "style" }, s.project.menu.choices[i].button.clone())
+        col.skip(8.0)
+        if action != "message" { return }
+        title(mut s.paper, col.next(21.0), "Show when pressed")
+        col.skip(3.0)
+        s.paper.text_field(col.next(38.0), nako.ui.TextField { key: "response$i", label: "Response $number", text: s.project.menu.choices[i].response.clone(), hint: "Button name" })
+        col.skip(8.0)
+    }
+}

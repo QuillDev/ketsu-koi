@@ -1,0 +1,363 @@
+namespace ketsu
+
+@derive(Copy, Eq)
+pub enum Workspace { Preview, Map, Project, Assets }
+
+pub enum Msg {
+    Edit, Play, Return, Download
+    Pick { index: u64 }
+    Typed { key: str, text: str }
+    PickColor { rgb: u32 }
+    ApplyColor, SaveColor
+    Expand { index: u64 }
+    Move { index: u64, to: u64 }
+    Remove { index: u64 }
+    Add, Import, Dismiss, Adopt, Cancel
+    Show { view: Workspace }
+    Fit
+    Zoom { factor: f32 }
+    SelectScene { index: u64 }
+    PlayScene, EditScene
+    Action { index: u64, action: str }
+    Aside
+    NewLine, DeleteLine, AddRoute, CloseList
+    ScreenEdit { op: str }
+    Route { index: u64 }
+    DeleteRoute { index: u64 }
+    List { target: u64 }
+    Select { id: str }
+    Start, Save, Load, Resume, Home
+    Slot { index: u64 }
+    Advance { index: u64 }
+    Control { key: Control }
+    Trigger { id: str }
+    Touch { id: str }
+    OptionClick { id: str, menu: bool, index: u64 }
+    Asset { id: str }
+    Seek { part: f32 }
+    Design { op: str }
+    Choose { field: str, options: str, current: str }
+}
+
+pub struct App {
+    pub view: Workspace = .Preview
+    pub studio: Studio = Studio {}
+    pub events: Events = Events {}
+    pub file: Upload = Upload {}
+    pub player: Player = Player {}
+    pub generation: u64 = 0
+    pub fetching: bool = false
+    pub workshop: bool = false
+    pub still_frame: bool = false
+    pub reduced: bool = false
+    pub ticking: bool = false
+    pub reader: Reader = Reader {}
+    pub jersey: ui.TextSizes = ui.TextSizes {}
+    pub project: ketsu.engine.Project = ketsu.engine.Project.new()
+    pub pending: Option<ketsu.engine.Project> = .None
+    pub opening: bool = false
+    pub seed: str = ""
+    pub has_draft: bool = false
+    pub imported: bool = false
+    pub confirm: bool = false
+    pub notice: str = ""
+    pub image: str = ""
+    pub ratio: f32 = 1.0
+    pub story: bool = false
+    pub revision: u64 = 0
+    pub previews: Vec<u64> = []
+    pub map: StoryMap = StoryMap {}
+    pub deleting: bool = false
+    pub line: u64 = 0
+    pub trigger: Option<u64> = .None
+    pub route: Option<u64> = .None
+    pub color: nako.ui.ColorPicker = nako.ui.ColorPicker {}
+    pub picker: Option<u64> = .None
+    pub anchor: nako.ui.Spot = nako.ui.Spot {}
+    pub search: str = ""
+    pub list: nako.ui.ListState = nako.ui.ListState {}
+    pub run: Option<ketsu.engine.Run> = .None
+    pub saves: ketsu.engine.Saves = ketsu.engine.Saves {}
+    pub slots: bool = false
+    pub saving: bool = false
+    pub overwrite: Option<u64> = .None
+    pub editing: bool = false
+    pub selected: u64 = 0
+    pub response: str = ""
+    pub expanded: Option<u64> = .None
+    pub is_dirty: bool = true
+    pub window: nako.ui.Spot = nako.ui.Spot { w: 1280.0, h: 720.0 }
+    pub paper: nako.ui.Paper<Msg> = nako.ui.Paper<Msg> {}
+    pub text: ui.TextSizes = ui.TextSizes {}
+    pub scroll: nako.ui.Scrolls = nako.ui.Scrolls {}
+    pub draft: Option<nako.ui.Draft> = .None
+    pub asks: Vec<nako.web.Ask> = []
+    pub rows: Vec<nako.ui.Spot> = []
+    pub pointer: bool = false
+    pub touch: bool = false
+}
+
+pub fn App.draw(s: App, mut v: ui.View<Msg>) {
+    v.stack("workspace", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        s.paper.show(mut v, { (key: str, text: str) -> Msg => Msg.Typed { key: key.clone(), text: text.clone() } })
+        if s.player.track.w > 0.0 { s.player.seek_bar(mut v) }
+    }
+}
+
+pub fn App.act(mut s: App, msg: Msg) {
+    s.is_dirty = true
+    if s.click_event(msg) { return }
+    if !(msg is .DeleteLine) { s.deleting = false }
+    match msg {
+        .Touch { id } => { s.step("click:$id"); return }
+        .Trigger { id } => { s.step("button:$id"); return }
+        .OptionClick { menu, index, .. } => {
+            if !menu { s.play(msg); return }
+            s.pick(index)
+            return
+        }
+        .Show { view } => { s.show_workspace(view); return }
+        .ScreenEdit { op } => { s.screen_edit(op); return }
+        .Asset { id } => { s.select_asset(id); return }
+        .Seek { part } => { s.playback("seek", part); return }
+        .Design { op } => { s.design_action(op); return }
+        .Choose { field, options, current } => {
+            s.studio.field = field.clone()
+            s.studio.options = options.clone()
+            s.studio.current = current.clone()
+            s.author(.List { target: DESIGN })
+            return
+        }
+        .Fit | .Zoom { .. } | .SelectScene { .. } | .PlayScene | .EditScene => { s.map_action(msg); return }
+        .Control { key } => { s.control(key); return }
+        .Dismiss => { s.notice = ""; return }
+        .Cancel => { s.confirm = false; return }
+        .Edit | .Adopt => {
+            if s.imported && s.has_draft && msg is .Edit { s.confirm = true; return }
+            if s.imported { s.imported = false; s.persist() }
+            let index: Option<u64> = if s.run is .Some(run) { s.project.index(run.line) } else { .None }
+            s.inspect_screen(index)
+            s.home()
+            s.editing = true
+            return
+        }
+        .Import => { s.open_file(); return }
+        .Start | .Save | .Load | .Resume | .Home | .Slot { .. } | .Advance { .. } => { s.play(msg); return }
+        .Aside | .NewLine | .DeleteLine | .AddRoute | .CloseList | .Route { .. } | .DeleteRoute { .. } | .List { .. } | .Select { .. } => { s.author(msg); return }
+        .Action { index, action } => { s.project.menu.choices[index].action = action.clone(); s.expand(index) }
+        .Play => { s.editing = false; s.play(.Home); return }
+        .Return => { s.response = ""; return }
+        .Download => {
+            if !s.has_draft { s.persist() }
+            s.asks.push(nako.web.Ask { kind: "download", at: s.export_name(), body: s.project.export() })
+            return
+        }
+        .Pick { index } => { s.pick(index); return }
+        .Expand { index } => {
+            if s.expanded is .Some(i) && i == index { s.expanded = .None } else { s.expand(index) }
+            return
+        }
+        .Typed { key, text } => {
+            if key.starts_with("target-") { s.target_type(key, text); return }
+            if key.starts_with("design-") { s.design_type(key, text); return }
+            if key == "hex" { s.color.write(ketsu.engine.plain(text, 16)); return }
+            if key == "catalog" {
+                s.studio.query = ketsu.engine.plain(text, 56)
+                s.studio.catalog = nako.ui.ListState {}
+                s.scroll.set("catalog", nako.ui.Offset {})
+                return
+            }
+            if key == "search" { s.search = ketsu.engine.plain(text, 56); s.list = nako.ui.ListState {}; s.scroll.set("list", nako.ui.Offset {}); return }
+            if s.view == .Project { s.project.menu.write(key, text); s.persist(); return }
+            if s.story { s.project.screens[s.line].write(key, text) } else { s.project.menu.write(key, text) }
+        }
+        .PickColor { rgb } => { s.color = nako.ui.ColorPicker.new(rgb); s.picker = .Some(COLOR); return }
+        .ApplyColor | .SaveColor => { s.apply_color(msg is .SaveColor); return }
+        .Move { index, to } => {
+            s.project.menu.choices.swap(index, to)
+            s.selected = to
+            if s.expanded is .Some(i) {
+                if i == index { s.expanded = .Some(to) } else if i == to { s.expanded = .Some(index) }
+            }
+        }
+        .Remove { index } => {
+            if s.project.menu.choices.len() == 1 { return }
+            let _ = s.project.menu.choices.remove(index) catch { NotFound { .. } => return }
+            s.expanded = .None
+            s.selected = 0
+        }
+        .Add => {
+            let n = s.project.menu.choices.len()
+            if n == ketsu.engine.LIMIT { return }
+            s.project.menu.choices.push(ketsu.engine.Choice { label: "Button ${n + 1}", response: "" })
+            s.expand(n)
+            s.selected = n
+        }
+    }
+    s.response = ""
+    if s.story && msg is .Typed { .. } { s.persist_line() } else { s.persist() }
+}
+
+pub fn App.focused(mut s: App, label: str) {
+    let was = if s.draft is .Some(d) { d.label.clone() } else { "" }
+    if label == was { return }
+    s.draft = .None
+    for field in s.paper.fields {
+        if field.label != label { continue }
+        s.draft = .Some(nako.ui.Draft { key: field.key.clone(), label: field.label.clone(), text: field.full.clone(), was: field.full.clone(), problem: "" })
+    }
+    s.is_dirty = true
+}
+
+priv fn App.key(mut s: App, key: str, typing: bool, quick: bool, on: str) -> bool {
+    if s.picker == .Some(COLOR) {
+        if key == "Escape" { s.author(.CloseList); return true }
+        if key == "Enter" && typing { s.apply_color(false); return true }
+        return false
+    }
+    if s.picker is .Some(target) {
+        let rows = s.filtered(s.options_for(target))
+        match s.list.key(rows, key, typing, true, quick) {
+            .Ignored => return !typing && s.scroll.key(0.0, 0.0, key, false)
+            .Used => ()
+            .Close => s.author(.CloseList)
+            .Pick { index } => s.author(rows[index].msg)
+        }
+        return true
+    }
+    if typing && s.view == .Assets && s.draft is .Some(draft) && draft.key == "catalog" && (key == "Enter" || key == "ArrowUp" || key == "ArrowDown") {
+        let rows = s.catalog_rows()
+        if s.studio.catalog.key(rows, key, true, true, quick) is .Pick { index } { s.act(rows[index].msg) }
+        return true
+    }
+    if typing {
+        if key != "Enter" && key != "Escape" { return false }
+        s.asks.push(nako.web.Ask { kind: "blur" })
+        return true
+    }
+    if s.view == .Map {
+        if key == "Escape" {
+            if s.map.selected.is_some() { s.map.selected = .None } else { s.show_workspace(.Preview) }
+            return true
+        }
+        if key == "ArrowLeft" { s.map.origin.x += 64.0; return true }
+        if key == "ArrowRight" { s.map.origin.x -= 64.0; return true }
+        if key == "ArrowUp" { s.map.origin.y += 64.0; return true }
+        if key == "ArrowDown" { s.map.origin.y -= 64.0; return true }
+        return key != " " && s.scroll.key(0.0, 0.0, key, false)
+    }
+    if s.editing && key == "Escape" && s.view != .Preview { s.show_workspace(.Preview); return true }
+    if s.confirm { if key == "Escape" { s.act(.Cancel); return true }; return false }
+    if s.run.is_some() && !s.slots && !s.editing { return s.reader_key(key, on) }
+    if key == "Escape" {
+        if s.slots { s.play(.Resume); return true }
+        if !s.response.is_empty() { s.act(.Return) } else if s.editing { s.act(.Play) } else { s.act(.Edit) }
+        return true
+    }
+    if s.editing { return key != " " && s.scroll.key(0.0, 0.0, key, false) }
+    if s.slots { return false }
+    let n = s.project.menu.choices.len()
+    if s.rows.is_empty() && s.response.is_empty() { return false }
+    if key == "ArrowDown" || key == "ArrowUp" {
+        if !s.response.is_empty() { return true }
+        // An arrow takes over from Tab. Enter should activate the highlighted row, not the old focus.
+        if !on.is_empty() {
+            for i in 0..n { if s.project.menu.choices[i].name(i) == on { s.selected = i; break } }
+            s.asks.push(nako.web.Ask { kind: "blur" })
+        }
+        s.selected = (s.selected + (if key == "ArrowDown" { 1 } else { n - 1 })) % n
+        return true
+    }
+    if (key == "Enter" || key == " ") && on.is_empty() {
+        if s.response.is_empty() { s.act(.Pick { index: s.selected % n }) } else { s.act(.Return) }
+        return true
+    }
+    false
+}
+
+priv fn App.button_at(s: App, x: f32, y: f32) -> Option<u64> {
+    let i = s.paper.buttons.len()
+    while i > 0 {
+        i -= 1
+        if s.paper.buttons[i].has(x, y) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn App.hover(mut s: App, x: f32, y: f32) -> bool {
+    let hit = s.button_at(x, y)
+    let changed = (s.editing || s.paper.follows_pointer) && hit != s.button_at(s.paper.pointer_x, s.paper.pointer_y)
+    s.paper.pointer_x = x
+    s.paper.pointer_y = y
+    let pointer = hit.is_some()
+    if pointer != s.pointer {
+        s.pointer = pointer
+        s.asks.push(nako.web.Ask { kind: "cursor", at: if pointer { "pointer" } else { "" } })
+    }
+    if s.picker.is_some() { s.list.has_moved = changed; return changed }
+    if s.view == .Assets { s.studio.catalog.has_moved = changed; return changed }
+    for i in 0..s.rows.len() {
+        if s.rows[i].has(x, y) && s.selected != i { s.selected = i; return true }
+    }
+    changed
+}
+
+// The host sends secondary touches separately, with their pointer ID in place of modifiers.
+priv const TOUCH_DOWN: u32 = 47
+priv const TOUCH_MOVE: u32 = 48
+priv const TOUCH_UP: u32 = 49
+
+pub fn App.event(mut s: App, kind: u32, mods: u32, a: f32, b: f32, c: f32, d: f32, text: str) -> u32 {
+    if s.picker == .Some(COLOR) {
+        if kind == nako.web.DOWN && s.color.down(a, b) { s.is_dirty = true; return 2u32 }
+        if kind == nako.web.MOVE && c > 0.0 && s.color.move_to(a, b) { s.is_dirty = true; return 2u32 }
+        if kind == nako.web.UP || kind == nako.web.LEAVE { s.color.up() }
+    }
+    if kind == nako.web.DOWN && s.player.track.has(a, b) { return 2u32 }
+    let over_map = s.view == .Map && s.picker.is_none() && s.map.view.has(a, b)
+    let used = match kind {
+        TICK => s.tick(a)
+        MEDIA => s.player.update(a, b, text)
+        POSE_READY => s.reader.face.ready(text, s.reader.now, s.reduced, s.project)
+        nako.web.SIZE => {
+            if a != s.window.w || b != s.window.h { s.picker = .None }
+            s.window = nako.ui.spot(0.0, 0.0, a, b)
+            s.touch = mods & 1u32 != 0u32
+            true
+        }
+        nako.web.DOWN if over_map => {
+            s.map.begin(Contact { id: 0, x: a, y: b })
+            // Take raw touch moves rather than the host's simulated scroll wheel.
+            return if d > 0.0 && !s.map.contacts.is_empty() { 2u32 } else { 0u32 }
+        }
+        nako.web.UP if s.view == .Map && !s.map.contacts.is_empty() => {
+            s.map.lift(0)
+            if s.map.panned { return 2u32 }
+            if s.map.selected.is_some() && over_map && s.button_at(a, b).is_none() {
+                s.map.selected = .None
+                true
+            } else { false }
+        }
+        nako.web.MOVE if s.view == .Map && !s.map.contacts.is_empty() && c > 0.0 => {
+            if !s.map.pan(Contact { id: 0, x: a, y: b }) { return 0u32 }
+            // The map owns this drag. Skip the second hover frame underneath it.
+            s.is_dirty = true
+            return 2u32
+        }
+        TOUCH_DOWN if over_map => { s.map.begin(Contact { id: mods, x: a, y: b }); true }
+        TOUCH_MOVE if s.view == .Map => { let _ = s.map.pan(Contact { id: mods, x: a, y: b }); true }
+        TOUCH_UP if s.view == .Map => { s.map.lift(mods); true }
+        nako.web.DOWN => { s.map.panned = false; s.point(a, b, true) }
+        nako.web.UP => s.point(a, b, false)
+        nako.web.MOVE => { let changed = s.point(a, b, c > 0.0); s.hover(a, b) || changed }
+        nako.web.LEAVE => { let changed = s.point(-1.0, -1.0, false); s.hover(-1.0, -1.0) || changed }
+        nako.web.WHEEL if over_map => s.map.wheel(a, b, c, d, mods & 1u32 != 0u32)
+        nako.web.WHEEL => mods & 1u32 == 0u32 && s.scroll.wheel(a, b, c, d)
+        nako.web.KEY => {
+            let parts = text.split("\n")
+            s.key(parts[0], a > 0.0, b > 0.0, parts.get(1) ?? "")
+        }
+        _ => s.file_event(kind, a, b, text)
+    }
+    if used { s.is_dirty = true; 1u32 } else { 0u32 }
+}

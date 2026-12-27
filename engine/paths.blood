@@ -1,0 +1,197 @@
+namespace ketsu.engine
+
+@derive(std.Json)
+pub struct Link {
+    pub input: str
+    pub label: str
+    pub next: str
+    pub when: str = ""
+    pub shared: bool = false
+}
+
+// The same target on several screens is scenery, not a branch of each one.
+priv fn Project.repeats(p: Project, t: Trigger) -> bool {
+    if t.on != "click" { return false }
+    let n = 0u64
+    for s in p.screens {
+        for x in s.triggers { if x.on == "click" && x.id == t.id && x.action.next == t.action.next { n += 1 } }
+    }
+    n > 1
+}
+
+priv fn Project.link(p: Project, mut links: Vec<Link>, move l: Link) {
+    if l.next == "@restart" { l.next = p.screens[0].id.clone() }
+    if p.index(l.next).is_none() { return }
+    for j in p.jumps {
+        if j.target != l.next { continue }
+        if j.next != l.next {
+            links.push(Link { input: l.input.clone(), label: l.label.clone(), next: j.next.clone(), when: j.when.clone(), shared: l.shared })
+        }
+        if j.when.is_empty() && j.next != l.next { return }
+    }
+    links.push(move l)
+}
+
+priv fn Project.click_links(p: Project, mut links: Vec<Link>, id: str, input: str, label: str) {
+    for event in p.events {
+        if event.on != "click" || !event.target.is_empty() && event.target != id { continue }
+        if event.action == "goto" || event.action == "start" {
+            let next = if event.action == "start" { p.screens[0].id.clone() } else { event.value.clone() }
+            p.link(mut links, Link { input: input.clone(), label: label.clone(), next, when: event.when.clone() })
+        }
+    }
+}
+
+// Static links include gated paths and drafts. Dynamic returns go back to the
+// interrupted screen and are resolved by play, not guessed from the file order.
+pub fn Project.links(p: Project, i: u64) -> Vec<Link> {
+    let s = p.screens[i]
+    let links: Vec<Link> = []
+    for j in 0..s.choices.len() {
+        let c = s.choices[j]
+        let label = if c.label.is_empty() { "Next" } else { c.label.clone() }
+        let id = p.button_for(c.button, p.layout_for(i), "choices", Run { line: s.id.clone() })
+        p.click_links(mut links, id, "choice:$j", label)
+        p.link(mut links, Link { input: "choice:$j", label, next: c.next.clone(), when: c.when.clone() })
+    }
+    for t in s.triggers {
+        let label = if t.on == "after" { "${t.ms} ms" } else if t.action.label.is_empty() { t.id.clone() } else { t.action.label.clone() }
+        p.link(mut links, Link { input: "${t.on}:${t.id}", label, next: t.action.next.clone(), when: t.action.when.clone(), shared: p.repeats(t) })
+    }
+    if p.layout_for(i) is .Some(t) {
+        for layer in p.templates[t].layers {
+            if layer.kind != "button" { continue }
+            let .Some(b) = p.button(layer.source) else { continue }
+            let label = if layer.text.is_empty() { p.buttons[b].label.clone() } else { layer.text.clone() }
+            p.click_links(mut links, layer.source, "button:${layer.source}", label)
+        }
+    }
+    links
+}
+
+@derive(std.Json)
+pub struct Path { pub screen: str, pub steps: Vec<str>, pub flags: Vec<str> }
+
+@derive(std.Json)
+pub struct Audit {
+    pub states: u64 = 0
+    pub truncated: bool = false
+    pub paths: Vec<Path> = []
+    pub unreachable: Vec<str> = []
+    pub blocked: Vec<str> = []
+    pub stuck: Vec<Path> = []
+    pub unsupported: Vec<str> = []
+}
+
+pub fn Audit.clean(a: Audit) -> bool {
+    !a.truncated && a.unreachable.is_empty() && a.blocked.is_empty() && a.stuck.is_empty() && a.unsupported.is_empty()
+}
+
+priv struct SearchState { run: Run, parent: u64 = 0, input: str = "" }
+
+priv fn witness(queue: Vec<SearchState>, index: u64) -> Path {
+    let r = queue[index].run
+    let steps: Vec<str> = []
+    let at = index
+    while at > 0 { steps.push(queue[at].input.clone()); at = queue[at].parent }
+    Path { screen: r.line.clone(), flags: r.flags.clone(), steps: [steps[steps.len() - 1 - j].clone() for j in 0..steps.len()] }
+}
+
+// The interrupted screen only matters in a story that can return to it.
+priv fn Project.returns(p: Project) -> bool {
+    for s in p.screens {
+        for c in s.choices { if c.next == "@return" { return true } }
+        for t in s.triggers { if t.action.next == "@return" { return true } }
+    }
+    false
+}
+
+priv fn Run.key(r: Run, returns: bool) -> str {
+    let flags = r.flags.clone()
+    flags.sort()
+    let resume = if returns { r.resume.clone() } else { "" }
+    "${r.line}:${r.scene}:$resume:${r.elapsed_ms}:${std.json.encode(flags)}"
+}
+
+pub fn Project.open_run(p: Project, index: u64, flags: str, mut out: Outcome) -> Run {
+    let s = p.screens[index]
+    let r = Run { line: s.id.clone(), scene: s.scene.clone() }
+    r.apply(flags)
+    r.arrive(p, "", true, mut out)
+    r
+}
+
+// Breadth first by input count. History, presentation and flag insertion order
+// do not distinguish future inputs. Never call an unfinished search a proof.
+pub fn Project.audit(p: Project, limit: u64) -> Audit {
+    let a = Audit {}
+    for b in p.events {
+        if includes(CONTROLS, b.target) && includes(["goto", "set", "scene"], b.action) || (includes(["type", "hover", "menu"], b.on) && includes(["set", "scene"], b.action)) {
+            let issue = "${b.on}:${b.action} depends on UI state"
+            if !a.unsupported.contains(issue) { a.unsupported.push(issue) }
+        }
+    }
+    let first = Outcome {}
+    let start = p.open_run(0, "", mut first)
+    let returns = p.returns()
+    let seen = Set.new<str>()
+    let reached = Set.new<str>()
+    let fired = Set.new<str>()
+    for key in first.fired { let _ = fired.insert(key.clone()) }
+    let stuck = Set.new<str>()
+    let _ = seen.insert(start.key(returns))
+    let queue: Vec<SearchState> = [SearchState { run: start }]
+    let cursor = 0u64
+    let work = 0u64
+    while cursor < queue.len() && !a.truncated {
+        let run = queue[cursor].run.clone()
+        let i = p.index(run.line) ?? 0
+        let s = p.screens[i]
+        if reached.insert(run.line.clone()) { a.paths.push(witness(queue, cursor)) }
+        let actions = run.inputs(p)
+        let progress = false
+        let key = run.key(returns)
+        for input in actions {
+            work += 1
+            if work > 100000 { a.truncated = true; break }
+            let next = run.clone()
+            let result = next.step(p, input)
+            if !result.accepted { continue }
+            if input.starts_with("button:") {
+                if result.entered { let _ = fired.insert("${s.id} $input -> ${next.line}") }
+            } else { let _ = fired.insert("${s.id} $input") }
+            for name in result.fired { let _ = fired.insert(name.clone()) }
+            next.history.clear()
+            let k = next.key(returns)
+            if result.command == "menu" || key != k || result.entered { progress = true }
+            if !seen.insert(k) { continue }
+            if queue.len() >= limit { a.truncated = true; break }
+            queue.push(SearchState { run: next, parent: cursor, input: input.clone() })
+        }
+        if !progress && s.ending.is_empty() && (s.kind == "canvas" || !s.choices.is_empty() || !p.links(i).is_empty() || !actions.is_empty()) && stuck.insert(s.id.clone()) {
+            a.stuck.push(witness(queue, cursor))
+        }
+        cursor += 1
+    }
+    a.states = cursor
+    if !a.truncated && a.unsupported.is_empty() {
+        for i in 0..p.screens.len() {
+            let s = p.screens[i]
+            if !reached.contains(s.id) { a.unreachable.push(s.id.clone()); continue }
+            for j in 0..s.choices.len() {
+                let key = "${s.id} choice:$j"
+                if !fired.contains(key) { a.blocked.push(key) }
+            }
+            for link in p.links(i) {
+                if !link.input.starts_with("button:") { continue }
+                let key = "${s.id} ${link.input} -> ${link.next}"
+                if !fired.contains(key) && !a.blocked.contains(key) { a.blocked.push(key) }
+            }
+            for t in s.triggers {
+                let key = "${s.id} ${t.on}:${t.id}"
+                if !fired.contains(key) { a.blocked.push(key) }
+            }
+        }
+    }
+    a
+}

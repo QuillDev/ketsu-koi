@@ -1,0 +1,328 @@
+namespace ketsu
+
+priv const IVORY: u32 = 0xfff6e8
+priv const DISPLAY: u8 = 3
+pub const PEN: str = "M16 4l4 4M3 21l5-1 13-13a2.8 2.8 0 0 0-4-4L4 16z"
+
+pub fn App.backdrop(mut s: App, at: nako.ui.Spot, tall: bool, clip: nako.ui.Spot) {
+    if !s.project.menu.background.is_empty() {
+        s.paper.open(clip)
+        s.paper.block(at, 0x090e19, 0.0)
+        s.paper.picture(at, "cover:${s.asset_key(s.project.menu.background)}", "")
+        s.paper.open(clip)
+        s.paper.shade(at, 0x080b19, 0.58)
+        return
+    }
+    s.paper.open(clip)
+    s.paper.block(at, CANVAS, 0.0)
+    if s.project.menu.backdrop != ketsu.engine.CUSTOM { return }
+    let width = std.f32.max(at.w, at.h * s.ratio)
+    let height = width / s.ratio
+    // The host treats an exactly square picture as a round avatar.
+    if width == height { width += 0.01 }
+    s.paper.picture(nako.ui.spot(at.x + (at.w - width) * 0.5, at.y + (at.h - height) * 0.5, width, height), s.image, "")
+    s.paper.open(clip)
+    s.paper.shade(at, 0x080b19, 0.58)
+}
+
+// The kit measures ASCII directly. Reserve at least an em for each wide glyph.
+priv fn measure(metrics: ui.TextSizes, text: str, face: u8) -> f32 {
+    let w = metrics.width(text, face, 1.0)
+    for c in text.chars() { if c > 127 { w += 0.65 } }
+    std.f32.max(1.0, w)
+}
+
+pub fn centered(mut p: nako.ui.Paper<Msg>, at: nako.ui.Spot, text: str, size: f32, face: u8, ink: u32) -> f32 {
+    let unit = measure(p.text, text, face)
+    let pt = std.f32.min(size, at.w / unit)
+    p.write(at, text, nako.ui.Type { size: pt, face, ink, align: .Center })
+    unit * pt
+}
+
+// Keep titles readable on a light background without covering the artwork.
+pub fn App.heading(mut s: App, at: nako.ui.Spot, text: str, size: f32, ink: u32) {
+    let pt = std.f32.min(size, at.w / measure(s.jersey, text, 0))
+    let d = std.f32.max(1.0, std.f32.round(pt / 24.0))
+    s.print_at(nako.ui.spot(at.x + d, at.y + d, at.w, at.h), text, pt, KEY_INK)
+    s.print_at(at, text, pt, ink)
+}
+
+pub fn App.stage(mut s: App, at: nako.ui.Spot) {
+    let story = s.editing && s.preview_story()
+    s.surface(at, story)
+    if s.slots || s.confirm || s.fetching || s.reader.log { return }
+    if s.run is .Some(r) && s.project.index(r.line) is .Some(i) { s.targets(at, i) }
+    else if story { s.targets(at, s.line) }
+}
+
+priv fn App.surface(mut s: App, at: nako.ui.Spot, story: bool) {
+    if s.fetching {
+        s.paper.open(at)
+        s.paper.block(at, CANVAS, 0.0)
+        s.print_at(at, "Loading...", 28.0, 0xffffff)
+        return
+    }
+    let menu = s.run.is_none() && !story
+    let line = if s.run is .Some(run) { s.project.index(run.line) ?? 0 } else { s.line }
+    if !s.editing {
+        s.paper.theme = nako.ui.Theme { paper: 0xceced0, ink: KEY_INK, accent: SELECTION }
+        let size = if s.slots { 26.0f32 } else { 22.0f32 }
+        s.paper.skin = .Some(s.pixel_skin(nako.ui.ButtonFont { size, face: JERSEY, metrics: s.jersey.clone(), lift: 0.10 }))
+    }
+    let canvas = !menu && s.project.screens[line].kind == "canvas"
+    let layout = if menu { s.project.template(s.project.menu.layout) } else { s.project.layout_for(line) }
+    if s.editing && s.view == .Project && s.studio.tab == 2 && s.studio.template < s.project.templates.len() { layout = .Some(s.studio.template) }
+    if canvas && !s.confirm && !s.slots && layout.is_none() {
+        s.canvas(at, line)
+        if s.reader.log { s.journal(at) } else { s.footer_bar(at, false) }
+        return
+    }
+    let still = s.paper.is_still
+    if !s.confirm && layout is .Some(t) {
+        let covered = s.slots || s.reader.log
+        s.paper.is_still = covered || still
+        s.layout(at, at, t, line)
+        s.paper.is_still = still
+        if covered {
+            s.rows.clear()
+            if s.reader.log { s.journal(at) }
+            else { s.paper.shade(at, 0x090b15, 0.78); s.save_slots(at, at.w < at.h * 1.08, canvas) }
+        } else if menu || !s.project.has_controls(s.project.templates[t]) { s.footer_bar(at, menu) }
+        return
+    }
+    let tall = at.w < at.h * 1.08
+    s.backdrop(at, tall, at)
+    if s.confirm { s.replace_prompt(at); return }
+    if s.slots { s.save_slots(at, tall, canvas); return }
+    if s.run is .Some(run) {
+        if s.project.index(run.line) is .Some(i) {
+            s.scene(at, tall, i)
+            if s.reader.log { s.journal(at) }
+            return
+        }
+    }
+    if story { s.scene(at, tall, s.line); return }
+
+    let count = s.project.menu.choices.len().to_f32()
+    let compact = s.editing && at.w < 700.0 && !tall
+    let height = 160.0 + count * 66.0
+    let scale = if tall {
+        std.f32.min(at.w / 440.0, at.h * 0.49 / height)
+    } else {
+        std.f32.min(at.w / (if compact { 1020.0 } else { 1280.0 }), at.h * 0.79 / height)
+    }
+    let x = at.x + at.w * (if tall { 0.5 } else { 0.265 })
+    let w = at.w * (if tall { 0.90 } else { 0.46 })
+    let bottom = at.y + at.h - (if s.editing { 0.0 } else { 62.0 })
+    let top = at.y + (if tall { at.h * 0.37 } else { 0.0 })
+    scale = std.f32.min(scale, std.f32.max(1.0, bottom - top) / height)
+    let h = scale * height
+    let y = std.f32.max(top, std.f32.min(bottom - h, at.y + at.h * (if tall { 0.64 } else { 0.48 }) - h / 2.0))
+    let col = nako.ui.Column { at: nako.ui.spot(x - w * 0.5, y, w, h), gap: 0.0 }
+    s.heading(col.next(96.0 * scale), s.project.menu.title.trim(), 112.0 * scale, 0xffffff)
+    s.heading(col.next(32.0 * scale), s.project.menu.subtitle.trim(), 34.0 * scale, s.game_accent())
+    col.skip(32.0 * scale)
+    let width = std.f32.min(w * 0.92, 334.0 * scale)
+    if s.response.trim().is_empty() {
+        for i in 0..s.project.menu.choices.len() {
+            let row = col.next(66.0 * scale)
+            let label = s.project.menu.choices[i].name(i)
+            let picked = s.selected == i
+            let id = s.button_id(s.project.menu.choices[i].button)
+            let hit = row.middle(if id.is_empty() { width } else { w * 0.86 }, 58.0 * scale)
+            s.rows.push(hit)
+            s.skin_button(hit, id, label, picked, .Pick { index: i })
+            if s.editing && s.view == .Preview && id.is_empty() { s.paper.press(hit, "Preview: $label", 0.0, picked, .None, .Pick { index: i }) }
+        }
+    } else {
+        let room = nako.ui.spot(col.at.x, col.y(), w, bottom - col.y())
+        s.message(room, scale)
+    }
+    s.footer_bar(at, true)
+}
+
+priv fn App.footer_bar(mut s: App, at: nako.ui.Spot, menu: bool) {
+    if s.editing { return }
+    if menu {
+        let row = footer(at)
+        s.paper.open(at)
+        s.paper.button(row.next(128.0), nako.ui.Button { label: "Edit project", size: 13.0, icon: PEN }, .Edit)
+        s.paper.button(row.next(84.0), nako.ui.Button { label: "Import", size: 13.0 }, .Import)
+        return
+    }
+    let bar = footer(at)
+    if s.paper.skin.is_some() {
+        bar.at.h = std.f32.min(bar.at.h, at.h * 0.095)
+        bar.at.y = std.f32.max(bar.at.y, at.y + at.h * 0.89)
+    }
+    for name in ["Save", "Load", "Menu"] {
+        let cell = bar.next(80.0)
+        s.listen(cell, nako.ui.lower_case(name))
+        s.paper.button(cell, nako.ui.Button { label: name.clone(), size: 13.0 }, match name { "Save" => .Save, "Load" => .Load, _ => .Home })
+    }
+}
+
+// Keep byte offsets into the full line so the typewriter never moves a word mid-reveal.
+pub fn App.wrap(s: App, text: str, width: f32, pt: f32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (from, at, space, used) = (0u64, 0u64, 0u64, 0.0f32)
+    while at < text.len() {
+        let next = at + std.text.decode_char(text, at).len
+        if text.byte(at) == 32u8 {
+            if at == from { at = next; from = next; continue }
+            space = at
+        }
+        let glyph = s.jersey.span(text, at, next, 0, pt) + (if next > at + 1 { 0.65 * pt } else { 0.0 })
+        if used + glyph > width && at > from {
+            let end = if space > from { space } else { at }
+            out.push((from, end))
+            from = end
+            at = end
+            used = 0.0
+            continue
+        }
+        used += glyph
+        at = next
+    }
+    if at > from { out.push((from, at)) }
+    out
+}
+
+pub fn App.message(mut s: App, at: nako.ui.Spot, scale: f32) {
+    let w = std.f32.min(at.w, 420.0 * scale)
+    let lines = s.wrap(s.response, w * 0.88, 28.0 * scale)
+    let height = lines.len().to_f32() * 32.0 + 34.0
+    let k = std.f32.min(scale, at.h / (height + 66.0))
+    let panel = nako.ui.spot(at.x + (at.w - w) * 0.5, at.y, w, height * k)
+    s.paper.picture(panel, PANEL, "")
+    let col = nako.ui.Column { at: inset(panel, 17.0 * k), gap: 0.0 }
+    for (start, end) in lines { s.print_at(col.next(32.0 * k), s.response[start..end].clone(), 28.0 * k, 0xffffff) }
+    let back = nako.ui.spot(panel.x, panel.y + panel.h + 8.0 * k, w, 58.0 * k)
+    s.skin_button(back, "", "Back to menu", false, .Return)
+    if s.editing { s.paper.press(back, "Back to menu", 0.0, false, .None, .Return) }
+}
+
+priv fn footer(at: nako.ui.Spot) -> nako.ui.Row {
+    nako.ui.Row { at: nako.ui.spot(at.x + 18.0, at.y + at.h - 58.0, at.w - 36.0, 38.0), gap: 8.0 }
+}
+
+priv fn stage_area(at: nako.ui.Spot, tall: bool, preview: bool) -> nako.ui.Spot {
+    let width = std.f32.min(620.0, at.w * (if tall { 0.88 } else { 0.4 }))
+    let x = at.x + at.w * (if tall { 0.5 } else { 0.245 })
+    let top = if tall { at.h * 0.39 } else { at.h * 0.05 }
+    let bottom = if preview { at.h * 0.05 } else { 68.0f32 }
+    nako.ui.spot(x - width * 0.5, at.y + top, width, std.f32.max(1.0, at.h - top - bottom))
+}
+
+pub fn App.scene(mut s: App, at: nako.ui.Spot, tall: bool, index: u64) {
+    let scene = s.scene_art(index)
+    if !scene.is_empty() {
+        s.paper.picture(at, "cover:${s.asset_key(scene)}", "")
+        s.paper.open(s.paper.regions[s.paper.regions.len() - 1].at)
+        s.paper.shade(at, 0x080b19, 0.42)
+    }
+    let pose = s.scene_pose(index)
+    if !pose.is_empty() {
+        let height = at.h * (if tall { 0.4 } else { 0.92 })
+        let width = std.f32.min(height * 0.78, at.w * 0.54)
+        let x = at.x + (at.w - width) * (if tall { 0.5 } else { 0.94 })
+        s.expression(nako.ui.spot(x, at.y + (if tall { 0.0 } else { at.h - height }), width, height), pose)
+    }
+    let line = s.project.screens[index].clone()
+    let shown = s.visible_routes(index)
+    let area = stage_area(at, tall, s.editing)
+    let compact = s.editing && at.w < 700.0 && !tall
+    let scale = std.f32.min(1.15, area.w / (if tall { 370.0 } else if compact { 412.0 } else { 510.0 }))
+    let lines = s.wrap(line.text, area.w - 48.0 * scale, 32.0 * scale)
+    let speaker = !line.speaker.trim().is_empty()
+    let rows = std.num.max(1, shown.len())
+    let height = (if speaker { 42.0f32 } else { 0.0f32 }) + 36.0 * lines.len().to_f32()
+    let total = (if height > 0.0 { height + 54.0 } else { 0.0 }) + 62.0 * rows.to_f32()
+    scale = std.f32.min(scale, area.h / total)
+    let col = nako.ui.Column { at: area.middle(area.w, total * scale), gap: 0.0 }
+    if height > 0.0 {
+        let panel = col.next((height + 44.0) * scale)
+        s.paper.picture(panel, PANEL, "")
+        let body = nako.ui.Column { at: inset(panel, 22.0 * scale), gap: 0.0 }
+        if speaker {
+            let name = body.next(42.0 * scale)
+            let pt = std.f32.min(36.0 * scale, name.w / measure(s.jersey, line.speaker, 0))
+            s.paper.write(name, line.speaker, nako.ui.Type { size: pt, face: JERSEY, ink: s.game_accent() })
+        }
+        s.dialogue_lines(body.rest(), line.text, lines, 32.0 * scale)
+        col.skip(10.0 * scale)
+    }
+    for row in 0..rows {
+        let i = shown.get(row) ?? 0
+        let text = if shown.is_empty() { "Back to menu" } else { line.choices[i].label.trim() }
+        let label = if text.is_empty() { "Next" } else { text }
+        let cell = col.next(62.0 * scale).middle(area.w, 54.0 * scale)
+        let id = if shown.is_empty() { s.project.skin.clone() } else { s.button_id(line.choices[i].button) }
+        s.skin_button(cell, id, label, false, if shown.is_empty() { .Home } else { .Advance { index: i } })
+        if s.editing && s.view == .Preview && s.picker.is_none() && id.is_empty() && !shown.is_empty() {
+            s.paper.press(cell, "Preview: $label", 0.0, false, .None, .Route { index: i })
+        }
+    }
+    s.footer_bar(at, false)
+}
+
+priv fn App.save_slots(mut s: App, at: nako.ui.Spot, tall: bool, canvas: bool) {
+    let area = if canvas && s.paper.skin.is_some() { at.middle(at.w - 48.0, std.f32.max(1.0, at.h - 124.0)) } else { stage_area(at, tall, false) }
+    let scale = std.f32.min(1.0, area.h / 278.0)
+    let col = nako.ui.Column { at: area.middle(std.f32.min(366.0, area.w), 278.0 * scale), gap: 12.0 * scale }
+    let title = col.next(74.0 * scale)
+    let text = if s.saving { "Save game" } else { "Load game" }
+    if s.paper.skin.is_some() {
+        s.paper.picture(inset(col.at, -14.0 * scale), PANEL, "")
+        s.print_at(title, text, 46.0 * scale, 0xffffff)
+        s.paper.open(at)
+    } else { let _ = centered(mut s.paper, title, text, 46.0 * scale, DISPLAY, IVORY) }
+    s.slot_rows(col.rest())
+    let bar = footer(at)
+    s.paper.button(bar.next(84.0), nako.ui.Button { label: "Back", size: 13.0 }, .Resume)
+}
+
+pub fn App.slot_rows(mut s: App, at: nako.ui.Spot) {
+    let scale = std.f32.min(1.0, at.h / 192.0)
+    let col = nako.ui.Column { at, gap: 12.0 * scale }
+    for i in 1..=3 {
+        let saved = s.saves.load(i)
+        let row = col.next(52.0 * scale)
+        let detail = if saved is .Some(run) {
+            if s.project.index(run.line) is .Some(j) {
+                let screen = s.project.screens[j]
+                if screen.kind == "canvas" || screen.text.is_empty() { screen.id.clone() } else { screen.text.clone() }
+            } else { "Screen removed" }
+        } else { "Empty" }
+        let confirm = s.overwrite is .Some(n) && n == i
+        let off = !s.saving && saved.is_none()
+        let text = if confirm { "Replace save in slot $i?" } else { "$i   ·   $detail" }
+        let label = s.paper.short(text, 14.0, nako.ui.MEDIUM, row.w - 44.0)
+        s.paper.button_named(row, nako.ui.Button { label, is_off: off, kind: if confirm { .Main } else { .Quiet } }, "Slot $i", .Slot { index: i })
+    }
+}
+
+priv fn App.replace_prompt(mut s: App, at: nako.ui.Spot) {
+    s.paper.shade(at, KEY_INK, 0.78)
+    let area = at.middle(std.f32.min(440.0, at.w - 48.0), 140.0)
+    s.paper.picture(inset(area, -16.0), PANEL, "")
+    let col = nako.ui.Column { at: area, gap: 12.0 }
+    s.print_at(col.next(44.0), "Replace your local draft?", 36.0, 0xffffff)
+    s.print_at(col.next(24.0), "This project will take its place in this browser.", 22.0, 0xffffff)
+    s.paper.open(at)
+    let row = nako.ui.Row { at: col.next(40.0).middle(260.0, 40.0), gap: 10.0 }
+    s.paper.button(row.next(96.0), nako.ui.Button { label: "Cancel" }, .Cancel)
+    s.paper.button(row.rest(), nako.ui.Button { label: "Replace & edit", kind: .Main }, .Adopt)
+}
+
+pub fn App.show_notice(mut s: App, at: nako.ui.Spot) {
+    if s.notice.is_empty() { return }
+    let w = std.f32.min(at.w - 24.0, s.jersey.width(s.notice, 0, 22.0) + 64.0)
+    let bar = nako.ui.spot(at.x + (at.w - w) * 0.5, at.y + 14.0, w, 42.0)
+    s.paper.open(at)
+    s.paper.picture(bar, PANEL, "")
+    s.print_at(nako.ui.spot(bar.x + 14.0, bar.y, w - 56.0, bar.h), s.notice, 22.0, 0xffffff)
+    let close = nako.ui.spot(bar.x + w - 42.0, bar.y, 42.0, bar.h)
+    s.paper.icon(close.middle(18.0, 18.0), MINUS, 0xffffff)
+    s.paper.press(close, "Dismiss", 0.0, false, .None, .Dismiss)
+}

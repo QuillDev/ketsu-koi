@@ -1,0 +1,184 @@
+namespace ketsu
+
+priv fn word(id: str) -> str {
+    match id {
+        "art" => "Artwork", "expression" => "Expression", "audio" => "Audio", "video" => "Video", "gif" => "GIF", "texture" => "Texture", "color" => "Color"
+        "title" => "Game title", "menu" => "Menu", "button" => "Button", "choices" => "Choices", "dialogue" => "Dialogue box", "text" => "Text", "speaker" => "Speaker", "panel" => "Panel"
+        "click" => "Click", "hover" => "Hover", "enter" => "Screen opens", "advance" => "Dialogue advances", "type" => "Typing", "scene" => "Scene changes"
+        "sound" => "Play sound", "music" => "Loop music", "stop" => "Stop music", "pose" => "Set expression", "set" => "Set flags", "goto" => "Go to screen", "next" => "Next", "back" => "Back", "save" => "Save", "load" => "Load", "start" => "Start story", "log" => "Show log", "auto" => "Toggle auto", "hide" => "Hide or show dialogue", "mute" => "Toggle sound", "link" => "Open link"
+        _ => id.clone()
+    }
+}
+
+pub fn asset_picker(kind: str) -> bool {
+    ketsu.engine.includes(["background", "color", "asset", "texture", "art", "expression", "audio", "new art", "new pose"], kind)
+}
+
+pub fn App.background_id(s: App) -> str {
+    let menu = s.project.menu
+    if !menu.background.is_empty() { return menu.background.clone() }
+    if menu.backdrop == ketsu.engine.CUSTOM { "@custom" } else { "" }
+}
+
+pub fn App.describe(s: App, kind: str, id: str) -> str {
+    if id.is_empty() {
+        return match kind {
+            "destination" => "Stay here", "new art" | "new pose" => "Unchanged"
+            "target" | "dialogue target" => "All", "story layout" => if s.project.screens[s.line].kind == "canvas" { "No layout" } else { "Base layout" }, "style" => "Default", "background" => "None", "art" => "Scene artwork", "expression" => "Scene expression", "texture" | "audio" => "None", _ => "Choose…"
+        }
+    }
+    if kind == "screen trigger" {
+        let t = s.project.screens[s.line].triggers[std.num.parse_u64(id) ?? 0]
+        if t.on == "after" { return "${t.id} · ${t.ms} ms" }
+        if t.on == "enter" { return "${t.id} · On entry" }
+        return "${t.id} · ${t.action.label}"
+    }
+    if kind == "event" {
+        let i = std.num.parse_u64(id) ?? 0
+        let b = s.project.events[i]
+        return "${i + 1}   ${word(b.on)} → ${s.describe("action", b.action)}"
+    }
+    if kind == "layer" {
+        let j = std.num.parse_u64(id) ?? 0
+        let l = s.project.templates[s.studio.template].layers[j]
+        let note = if !l.text.is_empty() { " · ${l.text}" } else if !l.source.is_empty() { " · ${l.source}" } else { "" }
+        return "${j + 1}   ${word(l.kind)}$note"
+    }
+    if kind == "line" || kind == "destination" || kind == "dialogue target" {
+        if s.project.index(id) is .Some(i) { return s.caption(i) }
+    }
+    if kind == "layout" || kind == "story layout" {
+        if s.project.template(id) is .Some(i) {
+            let t = s.project.templates[i]
+            return if t.name.is_empty() { id.clone() } else { t.name.clone() }
+        }
+    }
+    if ketsu.engine.includes(["button", "style", "target", "buttons"], kind) && s.project.button(id) is .Some(i) {
+        let label = s.project.buttons[i].label
+        return if label.is_empty() { id.clone() } else { "$label · $id" }
+    }
+    if asset_picker(kind) {
+        if s.project.asset(id) is .Some(i) {
+            let a = s.project.assets[i]
+            let name = if a.name.is_empty() { id.clone() } else { a.name.clone() }
+            return if kind == "asset" { "${word(a.kind)} · $name" } else { name }
+        }
+        if id == "@custom" { return "Custom" }
+        return id.clone()
+    }
+    if id == "scene" && kind == "action" { return "Set artwork" }
+    if id == "menu" && kind == "on" { return "Menu opens" }
+    if id == "menu" && kind == "layer kind" { return "Menu choices" }
+    word(id)
+}
+
+priv fn App.ids(s: App, kind: str) -> Vec<str> {
+    let ids: Vec<str> = []
+    match kind {
+        "background" => {
+            ids.push("")
+            for a in s.project.assets { if a.kind == "art" { ids.push(a.id.clone()) } }
+            if !s.image.is_empty() { ids.push("@custom") }
+        }
+        "new art" => return s.ids("art")
+        "new pose" => return s.ids("expression")
+        "screen trigger" => return ["$i" for i in 0..s.project.screens[s.line].triggers.len()]
+        "kind" => return ["art", "expression", "texture", "audio", "video", "gif", "color"]
+        "asset" => return [a.id.clone() for a in s.project.assets]
+        "layout" => return [t.id.clone() for t in s.project.templates]
+        "story layout" => {
+            ids.push("")
+            for t in s.project.templates { if t.screen == "story" { ids.push(t.id.clone()) } }
+        }
+        "buttons" | "style" | "target" | "button" => {
+            if kind != "buttons" { ids.push("") }
+            for b in s.project.buttons { ids.push(b.id.clone()) }
+            if kind == "target" { for name in ketsu.engine.CONTROLS { ids.push(name.clone()) } }
+        }
+        "layer" => return ["$i" for i in 0..s.project.templates[s.studio.template].layers.len()]
+        "layer kind" => {
+            if s.project.templates[s.studio.template].screen == "menu" { return [x.clone() for x in ketsu.engine.MENU_LAYERS] }
+            for x in ketsu.engine.STORY_LAYERS { ids.push(x.clone()) }
+        }
+        "event" => return ["$i" for i in 0..s.project.events.len()]
+        "on" => return [x.clone() for x in ketsu.engine.TRIGGERS]
+        "action" => {
+            for x in ketsu.engine.ACTIONS_UI {
+                if !ketsu.engine.action_allowed(s.project.events[s.studio.event].on, x) { continue }
+                ids.push(x.clone())
+            }
+        }
+        "line" | "dialogue target" | "destination" => { ids.push(""); for l in s.project.screens { ids.push(l.id.clone()) } }
+        _ => {
+            ids.push("")
+            for a in s.project.assets { if a.kind == kind { ids.push(a.id.clone()) } }
+        }
+    }
+    ids
+}
+
+priv fn App.asset_row(s: App, kind: str, id: str, mut row: nako.ui.Choice<Msg>) {
+    let media = if kind == "new pose" || kind == "expression" { "expression" } else { "art" }
+    if s.project.asset(id) is .Some(i) {
+        media = s.project.assets[i].kind.clone()
+        if media == "color" { row.swatch = ketsu.engine.color_value(s.project.assets[i].data); row.detail = id.clone(); return }
+        if !s.project.assets[i].name.is_empty() { row.detail = id.clone() }
+        if media == "video" { row.icon = "M3 4h18v16H3zM10 8l6 4-6 4z"; return }
+        if media == "audio" && kind == "asset" { row.icon = "M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0M21 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0" }
+    }
+    if media == "audio" { return }
+    let src = if id == "@custom" { "cover:${s.image}" }
+        else if media == "art" { "cover:${s.asset_key(id)}" }
+        else { "fit:${s.asset_key(id)}" }
+    row.picture = .Some(nako.ui.Picture { sources: src, size: if row.detail.is_empty() { 32.0 } else { 48.0 } })
+}
+
+pub fn App.library(s: App, kind: str, current: str) -> Vec<nako.ui.Choice<Msg>> {
+    if kind == "color" { return s.palette(current) }
+    let rows: Vec<nako.ui.Choice<Msg>> = []
+    for id in s.ids(kind) {
+        let label = s.describe(kind, id)
+        if kind == "event" {
+            let b = s.project.events[std.num.parse_u64(id) ?? 0]
+            if !b.target.is_empty() { label.push(" · ${b.target}") }
+        }
+        let msg = if kind == "asset" { Msg.Asset { id: id.clone() } } else { Msg.Select { id: id.clone() } }
+        let row = nako.ui.Choice<Msg> { label, msg, is_current: current == id }
+        if !id.is_empty() && asset_picker(kind) { s.asset_row(kind, id, mut row) }
+        rows.push(move row)
+    }
+    rows
+}
+
+pub struct Picker { pub field: str, pub options: str }
+
+pub fn App.choose(mut s: App, at: nako.ui.Spot, label: str, spec: Picker, id: str) {
+    let text = s.describe(spec.options, id)
+    let row = nako.ui.Row { at }
+    if !label.is_empty() { title(mut s.paper, row.next(85.0), label) }
+    let cell = row.rest()
+    s.dropdown(cell, if spec.field == "target-index" { "Trigger" } else if label.is_empty() { spec.field.clone() } else { label.clone() }, text, .Choose { field: spec.field.clone(), options: spec.options.clone(), current: id.clone() })
+    if s.picker == .Some(DESIGN) && spec.field == s.studio.field && asset_picker(spec.options) { s.anchor = at }
+}
+
+pub fn App.reset_catalog(mut s: App) {
+    s.studio.query = ""
+    s.studio.catalog = nako.ui.ListState { seeks: true }
+}
+
+pub fn App.catalog_rows(s: App) -> Vec<nako.ui.Choice<Msg>> {
+    let .Some(a) = s.project.assets.get_view(s.studio.asset) else { return [] }
+    filter_rows(s.library("asset", a.id), s.studio.query)
+}
+
+pub fn in_catalog(rows: [nako.ui.Choice<Msg>]) -> bool {
+    for row in rows { if row.is_current { return true } }
+    false
+}
+
+pub fn App.select_asset(mut s: App, id: str) {
+    let .Some(i) = s.project.asset(id) else { return }
+    s.studio.asset = i
+    s.scroll.set("project", nako.ui.Offset {})
+    s.asks.push(nako.web.Ask { kind: "blur" })
+}

@@ -1,0 +1,64 @@
+namespace ketsu
+
+pub const POSE_READY: u32 = 52
+
+pub struct Expression {
+    pub wanted: str = ""
+    pub shown: str = ""
+    pub from: Vec<f32> = []
+    pub start: f32 = 0.0
+    pub duration: f32 = 0.0
+}
+
+pub fn Expression.changing(face: Expression, now: f32) -> bool { now - face.start < face.duration }
+
+// Capture the current blend, not just the last target, when a tap interrupts a fade.
+priv fn Expression.weights(face: Expression, now: f32, ids: [str]) -> Vec<f32> {
+    let t = if face.changing(now) { (now - face.start) / face.duration } else { 1.0f32 }
+    let amount = t * t * (3.0 - 2.0 * t)
+    let weights: Vec<f32> = []
+    for i in 0..ids.len() {
+        let old = face.from.get(i) ?? 0.0f32
+        let target = if ids[i] == face.shown { 1.0f32 } else { 0.0f32 }
+        weights.push(old + (target - old) * amount)
+    }
+    weights
+}
+
+pub fn Expression.ready(mut face: Expression, pose: str, now: f32, reduced: bool, project: ketsu.engine.Project) -> bool {
+    if pose != face.wanted || pose == face.shown { return false }
+    face.from = face.weights(now, project.poses())
+    face.start = now
+    face.duration = if reduced || face.shown.is_empty() { 0.0f32 }
+        else { 0.26f32 }
+    face.shown = pose.clone()
+    true
+}
+
+pub fn App.expression(mut s: App, at: nako.ui.Spot, pose: str) {
+    if s.editing { s.paper.picture(at, "fit:${s.asset_key(pose)}", ""); return }
+    if s.reader.face.wanted != pose {
+        s.reader.face.wanted = pose.clone()
+        s.asks.push(nako.web.Ask { kind: "picture", tag: "$POSE_READY", at: s.asset_key(pose), body: pose.clone() })
+    }
+    let face = s.reader.face
+    if !face.changing(s.reader.now) {
+        let current = if face.shown.is_empty() { pose } else { face.shown }
+        s.paper.picture(at, "fit:${s.asset_key(current)}", "")
+        return
+    }
+    let ids = s.project.poses()
+    let weights = face.weights(s.reader.now, ids)
+    let layers = ""
+    // Round the running total so even an interrupted fade stays fully opaque.
+    let sum = 0.0f32
+    for i in 1..weights.len() {
+        let before = std.f32.round(sum)
+        sum += weights[i] * 255.0
+        let alpha = (std.f32.round(sum) - before).to_u32()
+        if alpha == 0 { continue }
+        if !layers.is_empty() { layers.push("|") }
+        layers.push("mix:$alpha:${s.asset_key(ids[i])}")
+    }
+    s.paper.picture(at, layers, "")
+}

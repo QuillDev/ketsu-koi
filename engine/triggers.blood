@@ -1,0 +1,213 @@
+namespace ketsu.engine
+
+pub const MAX_TRIGGERS: u64 = 24
+pub const MAX_DELAY: u64 = 3600000
+
+// Click targets are screen-relative percentages. "after" runs once per visit;
+// entry actions cannot navigate, so cycles always require input or elapsed time.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Trigger {
+    pub id: str
+    pub on: str = "click"
+    pub ms: u64 = 1000
+    pub x: u64 = 40
+    pub y: u64 = 45
+    pub w: u64 = 20
+    pub h: u64 = 10
+    pub hidden: bool = false
+    pub action: Route
+}
+
+pub fn Trigger.valid(t: Trigger) -> bool {
+    identifier(t.id) && includes(["click", "after", "enter"], t.on) && t.ms > 0 && t.ms <= MAX_DELAY &&
+        t.w > 0 && t.h > 0 && t.w <= 100 && t.h <= 100 && t.x <= 100 - t.w && t.y <= 100 - t.h &&
+        (t.on != "enter" || t.action.next.is_empty())
+}
+
+pub fn Project.route_problem(p: Project, r: Route) -> str {
+    if !r.next.is_empty() && p.index(r.next).is_none() && !includes(ACTIONS, r.next) { return "missing screen '${r.next}'" }
+    if plain(r.label, 40) != r.label || plain(r.when, 64) != r.when || plain(r.set, 64) != r.set { return "invalid label or flags" }
+    if !p.source_ok("button", r.button) { return "missing button '${r.button}'" }
+    if !p.source_ok("art", r.scene) || !p.source_ok("expression", r.pose) { return "unknown artwork or expression" }
+    if !p.source_ok("audio", r.sound) || !p.source_ok("audio", r.music) { return "unknown sound '${r.sound}' or music '${r.music}'" }
+    if r.fade_ms > 10000 { return "fade exceeds 10000 ms" }
+    ""
+}
+
+pub fn Screen.next_alarm(s: Screen, elapsed: u64) -> Option<u64> {
+    let next = MAX_DELAY + 1
+    for t in s.triggers { if t.on == "after" && t.ms > elapsed { next = std.num.min(next, t.ms) } }
+    if next <= MAX_DELAY { .Some(next) } else { .None }
+}
+
+// Commands without a world-state effect (slots, panels, audio) go to the host.
+@derive(std.Json)
+pub struct Outcome {
+    pub accepted: bool = false
+    pub entered: bool = false
+    @std.Json(omit_empty) pub command: str = ""
+    @std.Json(omit_empty) pub fired: Vec<str> = []
+    @std.Json(omit_empty) pub sounds: Vec<str> = []
+    @std.Json(omit_empty) pub music: Option<str> = .None
+    pub fade_ms: u64 = 0
+    @std.Json(omit_empty) pub link: str = ""
+}
+
+pub fn Run.enabled(r: Run, p: Project, id: str) -> bool {
+    if p.button(id) is .Some(i) { return r.matches(p.buttons[i].when) }
+    true
+}
+
+pub fn Run.can_click(r: Run, p: Project, t: Trigger) -> bool {
+    t.on == "click" && r.allows(t.action) && r.enabled(p, t.action.button)
+}
+
+// Take a snapshot of matching handlers before applying any of their effects.
+priv fn Run.event(mut r: Run, p: Project, on: str, target: str, mut out: Outcome) -> Route {
+    let action = Route { label: "" }
+    let handlers = p.handlers(on, target, r)
+    for b in handlers {
+        match b.action {
+            "set" => r.apply(b.value)
+            "scene" => action.scene = b.value.clone()
+            "pose" => action.pose = b.value.clone()
+            "sound" => out.sounds.push(b.value.clone())
+            "music" => out.music = .Some(b.value.clone())
+            "stop" => out.music = .Some("")
+            _ if out.command.is_empty() => { out.command = b.action.clone(); action.next = b.value.clone() }
+            _ => ()
+        }
+    }
+    // A click may jump. Apply its appearance to the destination, not the history entry.
+    if on != "click" { r.effects(action, mut out) }
+    action
+}
+
+priv fn Run.effects(mut r: Run, route: Route, mut out: Outcome) {
+    if !route.scene.is_empty() { r.scene = route.scene.clone() }
+    if !route.pose.is_empty() { r.pose = route.pose.clone() }
+    if !route.sound.is_empty() { out.sounds.push(route.sound.clone()) }
+    if !route.music.is_empty() { out.music = .Some(route.music.clone()) }
+    if route.fade_ms > 0 { out.fade_ms = route.fade_ms }
+}
+
+pub fn Run.arrive(mut r: Run, p: Project, previous: str, first: bool, mut out: Outcome) {
+    let .Some(i) = p.index(r.line) else { return }
+    out.entered = true
+    let id = r.line.clone()
+    let _ = r.event(p, "enter", id, mut out)
+    for t in p.screens[i].triggers {
+        if t.on != "enter" || !r.allows(t.action) { continue }
+        out.fired.push("$id enter:${t.id}")
+        r.apply(t.action.set)
+        r.effects(t.action, mut out)
+    }
+    if first || previous != r.scene { let _ = r.event(p, "scene", id, mut out) }
+}
+
+priv fn Run.take_route(mut r: Run, p: Project, route: Route, choice: bool, mut out: Outcome) {
+    if !r.allows(route) { out.accepted = false; return }
+    out.accepted = true
+    match route.next {
+        "" if choice => { out.command = "menu"; return }
+        "" => r.apply(route.set)
+        "@restart" => { r = p.first(); out.entered = true }
+        _ => { out.entered = r.follow(p, route); out.accepted = out.entered }
+    }
+    if out.accepted { r.effects(route, mut out) }
+}
+
+pub fn Project.has_layer(p: Project, i: u64, run: Run, kind: str) -> bool {
+    let .Some(t) = p.layout_for(i) else { return p.screens[i].kind == "dialogue" && kind == "choices" }
+    for l in p.templates[t].layers {
+        if !run.matches(l.when) { continue }
+        if l.kind == kind { return true }
+    }
+    false
+}
+
+// Input names are stable within a screen, apart from numbered dialogue choices.
+pub fn Run.inputs(r: Run, p: Project) -> Vec<str> {
+    let names: Vec<str> = []
+    let .Some(i) = p.index(r.line) else { return names }
+    let s = p.screens[i]
+    if p.has_layer(i, r, "choices") {
+        for j in 0..s.choices.len() {
+            let c = s.choices[j]
+            if r.allows(c) && r.enabled(p, p.button_for(c.button, p.layout_for(i), "choices", r)) { names.push("choice:$j") }
+        }
+    }
+    for t in s.triggers { if r.can_click(p, t) { names.push("click:${t.id}") } }
+    if p.layout_for(i) is .Some(index) {
+        for l in p.templates[index].layers {
+            if l.kind != "button" || l.source.is_empty() || !r.matches(l.when) || !r.enabled(p, l.source) { continue }
+            let name = "button:${l.source}"
+            if !names.contains(name) { names.push(name) }
+        }
+    }
+    if s.next_alarm(r.elapsed_ms) is .Some(ms) { names.push("wait:${ms - r.elapsed_ms}") }
+    names
+}
+
+priv fn Run.click(mut r: Run, p: Project, id: str, mut out: Outcome) -> bool {
+    let action = r.event(p, "click", id, mut out)
+    if out.command.is_empty() { r.effects(action, mut out); return false }
+    let cmd = out.command.clone()
+    out.command = ""
+    match cmd {
+        "goto" => { r.take_route(p, action, false, mut out); return true }
+        "start" => { r = p.first(); out.entered = true }
+        "back" => out.entered = r.back(p)
+        "next" => {
+            let routes = p.screens[p.index(r.line) ?? 0].choices
+            let available = [j for j in 0..routes.len() if r.allows(routes[j])]
+            if available.is_empty() { out.command = "menu" }
+            else if available.len() == 1 {
+                let c = routes[available[0]]
+                if r.enabled(p, p.button_for(c.button, p.layout_for(p.index(r.line) ?? 0), "choices", r)) { r.choose(p, c, mut out) }
+            }
+        }
+        _ => { if cmd == "link" { out.link = action.next.clone() }; out.command = cmd }
+    }
+    r.effects(action, mut out)
+    true
+}
+
+priv fn Run.choose(mut r: Run, p: Project, route: Route, mut out: Outcome) {
+    let id = r.line.clone()
+    let _ = r.event(p, "advance", id, mut out)
+    r.take_route(p, route, true, mut out)
+}
+
+// One input, including all automatic entry effects. Timers sharing a deadline run
+// in file order until navigation. No callbacks survive a change of screen.
+pub fn Run.step(mut r: Run, p: Project, input: str) -> Outcome {
+    if !r.inputs(p).contains(input) { return Outcome {} }
+    let i = p.index(r.line) ?? 0
+    let s = p.screens[i]
+    let previous = r.scene.clone()
+    let out = Outcome { accepted: true }
+    if input.starts_with("wait:") {
+        r.elapsed_ms = s.next_alarm(r.elapsed_ms) ?? r.elapsed_ms
+        for t in s.triggers {
+            if t.on == "after" && t.ms == r.elapsed_ms && r.allows(t.action) {
+                out.fired.push("${s.id} after:${t.id}")
+                r.take_route(p, t.action, false, mut out)
+            }
+            if out.entered || !out.command.is_empty() { break }
+        }
+    } else if input.starts_with("click:") {
+        for t in s.triggers {
+            if input == "click:${t.id}" { r.take_route(p, t.action, false, mut out); break }
+        }
+    } else if input.starts_with("choice:") {
+        let index = std.num.parse_u64(input[7..input.len()]) ?? 0
+        let choice = s.choices[index]
+        let button = p.button_for(choice.button, p.layout_for(i), "choices", r)
+        if !r.click(p, button, mut out) { r.choose(p, choice, mut out) }
+    } else { let _ = r.click(p, input[7..input.len()], mut out) }
+    if out.entered { r.arrive(p, previous, false, mut out) }
+    else if r.scene != previous { let id = r.line.clone(); let _ = r.event(p, "scene", id, mut out) }
+    out
+}

@@ -1,0 +1,269 @@
+namespace ketsu
+
+priv const NAVIGATE: u64 = ketsu.engine.MAX_ROUTES
+
+priv const SCENE: u64 = 5
+priv const POSE: u64 = 6
+
+priv fn action_name(id: str) -> str {
+    match id {
+        "@return" => "Resume conversation", "@restart" => "Restart story", _ => "End"
+    }
+}
+
+// The main menu is a screen in the editor, not a destination in the story.
+pub fn App.inspect_screen(mut s: App, index: Option<u64>) {
+    if s.view != .Map && index != .Some(s.line) { s.map.scale = 0.0 }
+    if s.view != .Map { s.view = .Preview }
+    s.map.selected = .None
+    s.story = index.is_some()
+    if index is .Some(i) { s.line = i }
+    s.response = ""
+    s.route = .None
+    s.trigger = .None
+    s.scroll.set("editor", nako.ui.Offset {})
+}
+
+pub fn App.author(mut s: App, msg: Msg) {
+    s.response = ""
+    match msg {
+        .NewLine => {
+            if s.project.screens.len() >= ketsu.engine.MAX_LINES { return }
+            s.project.add_line()
+            s.inspect_screen(.Some(s.project.screens.len() - 1))
+        }
+        .DeleteLine => {
+            if !s.deleting { s.deleting = true; return }
+            s.deleting = false
+            s.project.remove_line(s.line)
+            s.studio.event = 0
+            s.inspect_screen(.Some(std.num.min(s.line, s.project.screens.len() - 1)))
+        }
+        .AddRoute => {
+            s.trigger = .None
+            let n = s.project.screens[s.line].choices.len()
+            if n == ketsu.engine.MAX_ROUTES { return }
+            s.route = .Some(n)
+            s.project.screens[s.line].choices.push(ketsu.engine.Route {})
+            s.scroll_to_route(n)
+        }
+        .DeleteRoute { index } => {
+            let _ = s.project.screens[s.line].choices.remove(index) catch { NotFound { .. } => return }
+            s.route = .None; s.trigger = .None
+        }
+        .Route { index } => {
+            s.trigger = .None
+            if s.route is .Some(i) && i == index { s.route = .None } else { s.route = .Some(index); s.scroll_to_route(index) }
+            return
+        }
+        .Aside => {
+            let on = s.project.screens[s.line].cues.contains("aside")
+            s.project.screens[s.line].cues = if on { [] } else { ["aside"] }
+        }
+        .List { target } => { s.picker = .Some(target); s.search = ""; s.list = nako.ui.ListState { seeks: true }; return }
+        .CloseList => { s.picker = .None; return }
+        .Select { id } => {
+            let .Some(target) = s.picker else { return }
+            s.picker = .None
+            if target == DESIGN { s.design_choose(id); return }
+            if target == NAVIGATE {
+                let index = s.project.index(id)
+                s.inspect_screen(index)
+                if s.view == .Map && index is .Some(i) { s.map.select(i) }
+                return
+            }
+            match target {
+                POSE => s.project.screens[s.line].pose = id.clone()
+                SCENE => s.project.screens[s.line].scene = id.clone()
+                _ => s.project.screens[s.line].choices[target].next = id.clone()
+            }
+        }
+        _ => return
+    }
+    if msg is .NewLine || msg is .DeleteLine { s.persist() } else { s.persist_line() }
+}
+
+priv fn App.scroll_to_route(mut s: App, i: u64) { s.reveal(s.choice_top() + (i + 1).to_f32() * ROW + RULES + 9.0) }
+
+pub fn App.reveal(mut s: App, end: f32) {
+    let .Some(area) = s.scroll.areas.get_view(0) else { return }
+    let now = s.scroll.offset("editor").y
+    if end > now + area.at.h { s.scroll.set("editor", nako.ui.Offset { y: end - area.at.h }) }
+}
+
+priv fn App.choice_top(s: App) -> f32 {
+    let line = s.project.screens[s.line]
+    445.0 + ROW - (if line.kind == "canvas" { 148.0 } else { 0.0 })
+}
+priv const RULES: f32 = 492.0
+
+priv fn App.exposes_choices(s: App) -> bool {
+    let screen = s.project.screens[s.line]
+    if screen.kind == "dialogue" || !screen.choices.is_empty() { return true }
+    if s.project.layout_for(s.line) is .Some(i) {
+        for layer in s.project.templates[i].layers { if layer.kind == "choices" { return true } }
+    }
+    false
+}
+
+pub fn App.dialogue_height(s: App) -> f32 {
+    let line = s.project.screens[s.line]
+    let choices = if s.exposes_choices() { line.choices.len().to_f32() * ROW + 52.0 } else { 0.0f32 }
+    s.choice_top() + choices + (if s.route.is_some() { RULES } else { 0.0 }) + s.trigger_height() + 14.0
+}
+
+pub fn App.caption(s: App, i: u64) -> str {
+    let line = s.project.screens[i]
+    let start = if i == 0 { "Start · " } else { "" }
+    "$start${line.id}  ${line.text}"
+}
+
+priv fn stage_value(line: ketsu.engine.Screen, target: u64) -> str {
+    if target == SCENE { line.scene.clone() } else { line.pose.clone() }
+}
+
+priv fn stage_name(target: u64, id: str) -> str {
+    if !id.is_empty() { return id.clone() }
+    if target == SCENE { "auto" } else { "default" }
+}
+
+pub fn App.options_for(s: App, target: u64) -> Vec<nako.ui.Choice<Msg>> {
+    let rows: Vec<nako.ui.Choice<Msg>> = []
+    if target == DESIGN { return s.library(s.studio.options, s.studio.current) }
+    if target > NAVIGATE {
+        let now = stage_value(s.project.screens[s.line], target)
+        rows = s.library(if target == SCENE { "art" } else { "expression" }, now)
+        rows[0].label = stage_name(target, "")
+    } else {
+        let current = if target != NAVIGATE { s.project.screens[s.line].choices[target].next.clone() } else if s.story { s.project.screens[s.line].id.clone() } else { "" }
+        if target == NAVIGATE {
+            rows.push(nako.ui.Choice<Msg> { label: "Main menu", msg: .Select { id: "" }, is_current: !s.story })
+        } else {
+            for id in ketsu.engine.ACTIONS { rows.push(nako.ui.Choice<Msg> { label: action_name(id), msg: .Select { id: id.clone() }, is_current: current == id }) }
+            rows.push(nako.ui.Choice<Msg> { label: "End", msg: .Select { id: "" }, is_current: current.is_empty() })
+        }
+        for i in 0..s.project.screens.len() {
+            let label = s.caption(i)
+            let id = s.project.screens[i].id
+            rows.push(nako.ui.Choice<Msg> { label, msg: .Select { id: id.clone() }, is_current: current == id })
+        }
+    }
+    rows
+}
+
+pub fn App.filtered(s: App, move rows: Vec<nako.ui.Choice<Msg>>) -> Vec<nako.ui.Choice<Msg>> {
+    filter_rows(move rows, s.search)
+}
+
+pub fn filter_rows(move rows: Vec<nako.ui.Choice<Msg>>, search: str) -> Vec<nako.ui.Choice<Msg>> {
+    let query = nako.ui.lower_case(search.trim())
+    if query.is_empty() { return move rows }
+    [one.clone() for one in rows if nako.ui.lower_case(one.label).contains(query) || nako.ui.lower_case(one.detail).contains(query)]
+}
+
+pub fn App.show_options(mut s: App, target: u64) {
+    let all = s.options_for(target)
+    let look = nako.ui.ListLook { row_h: 40.0 }
+    let popup = nako.ui.DropdownList { from: s.anchor, full_height: nako.ui.list_height(all, look.row_h) }
+    let assets = target == SCENE || target == POSE || target == DESIGN && asset_picker(s.studio.options)
+    if assets || all.len() > 5 {
+        let search = if assets { "Search by name or ID" } else if target > NAVIGATE { "Search options" } else { "Search screens" }
+        popup.search = .Some(nako.ui.TextField { key: "search", label: search.clone(), text: s.search.clone(), hint: search })
+    }
+    let rows = s.filtered(move all)
+    s.scroll.areas.clear()
+    s.paper.is_still = false
+    s.paper.cover(s.window, 0.0, .CloseList)
+    s.paper.dropdown_list(s.window, popup, "list", rows, look, mut s.list, mut s.scroll)
+    s.paper.scroll_bars(s.window, s.scroll)
+}
+
+pub fn App.screen_picker(mut s: App, at: nako.ui.Spot) {
+    let row = nako.ui.Row { at, gap: 5.0 }
+    let remove = row.last(74.0)
+    let add = row.last(74.0)
+    let name = if s.story { s.project.screens[s.line].id.clone() } else { "Main menu" }
+    s.dropdown(row.rest(), "Screen", name, .List { target: NAVIGATE })
+    if s.picker == .Some(NAVIGATE) { s.anchor = at }
+    s.paper.button_named(add, nako.ui.Button { label: "New", icon: PLUS, is_off: s.project.screens.len() >= ketsu.engine.MAX_LINES }, "Add screen", .NewLine)
+    s.paper.button(remove, nako.ui.Button { label: if s.deleting { "Delete?" } else { "Delete" }, is_off: !s.story || s.project.screens.len() == 1 }, .DeleteLine)
+}
+
+priv fn App.stage_controls(mut s: App, mut col: nako.ui.Column) {
+    col.skip(12.0)
+    let names = ["Scene", "Pose"]
+    let head = nako.ui.Row { at: col.next(24.0) }
+    let row = nako.ui.Row { at: col.next(38.0) }
+    let n = 2u64
+    let w = (row.at.w + 8.0) / n.to_f32() - 8.0
+    for j in 0..n {
+        title(mut s.paper, head.next(w), names[j])
+        let target = SCENE + j
+        let id = stage_value(s.project.screens[s.line], target)
+        let text = if s.project.asset(id) is .Some(i) && !s.project.assets[i].name.is_empty() { s.project.assets[i].name.clone() } else { stage_name(target, id) }
+        let cell = row.next(w)
+        s.dropdown(cell, names[j], text, .List { target })
+        if s.picker == .Some(target) { s.anchor = row.at }
+    }
+    col.skip(10.0)
+    s.choose(col.next(38.0), "Layout", Picker { field: "story layout", options: "story layout" }, s.project.screens[s.line].layout.clone())
+    col.skip(10.0)
+    s.paper.button(col.next(36.0), nako.ui.Button { label: "Side scene", is_on: s.project.screens[s.line].cues.contains("aside") }, .Aside)
+}
+
+pub fn App.dialogue_editor(mut s: App, mut col: nako.ui.Column) {
+    let dialogue = s.project.screens[s.line].kind == "dialogue"
+    let modes: [Msg; 2] = [.ScreenEdit { op: "dialogue" }, .ScreenEdit { op: "canvas" }]
+    s.tabs(col.next(38.0), nako.ui.Segments { label: "Screen type", words: ["Dialogue", "Canvas"], picked: if dialogue { 0 } else { 1 } }, modes)
+    if dialogue {
+        col.skip(12.0)
+        title(mut s.paper, col.next(24.0), "Speaker")
+        s.paper.text_field(col.next(38.0), nako.ui.TextField { key: "speaker", label: "Speaker", text: s.project.screens[s.line].speaker.clone(), hint: "Narration" })
+        col.skip(12.0)
+        title(mut s.paper, col.next(24.0), "Text")
+        s.paper.text_field(col.next(38.0), nako.ui.TextField { key: "line", label: "Dialogue text", text: s.project.screens[s.line].text.clone(), hint: "Write a line" })
+    }
+    s.stage_controls(mut col)
+    col.skip(8.0)
+    input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Ending", key: "ending", text: s.project.screens[s.line].ending.clone(), hint: "Optional name" })
+    col.skip(16.0)
+    s.paper.block(col.next(1.0), nako.ui.LINE, 0.0)
+    col.skip(12.0)
+    if !s.exposes_choices() { s.triggers_editor(mut col); return }
+    let buttons = nako.ui.Row { at: col.next(36.0) }
+    let count = s.project.screens[s.line].choices.len()
+    s.paper.button(buttons.last(118.0), nako.ui.Button { label: "Add choice", icon: PLUS, is_off: count >= ketsu.engine.MAX_ROUTES }, .AddRoute)
+    section(mut s.paper, buttons.rest(), "Choices")
+    col.skip(8.0)
+    for i in 0..count { s.route_editor(mut col, i) }
+    col.skip(8.0)
+    s.triggers_editor(mut col)
+}
+
+priv fn App.route_editor(mut s: App, mut col: nako.ui.Column, i: u64) {
+    let row = nako.ui.Row { at: col.next(38.0), gap: 3.0 }
+    let number = i + 1
+    let open = s.route is .Some(index) && index == i
+    let remove = row.last(36.0)
+    let rules = row.last(38.0)
+    let route = s.project.screens[s.line].choices[i].clone()
+    s.paper.text_field(row.rest(), nako.ui.TextField { key: "label$i", label: "Choice $number", text: route.label.clone(), hint: "Next" })
+    s.paper.button_named(rules, nako.ui.Button { label: "", icon: if open { UP } else { DOWN }, is_on: open }, "Edit rules $number", .Route { index: i })
+    s.paper.button_named(remove, nako.ui.Button { label: "", icon: MINUS }, "Remove choice $number", .DeleteRoute { index: i })
+    col.skip(8.0)
+    if !open { return }
+    title(mut s.paper, col.next(24.0), "Go to")
+    let next = if s.project.index(route.next) is .Some(j) { s.caption(j) } else { action_name(route.next) }
+    s.dropdown(col.next(38.0), "Go to", next, .List { target: i })
+    col.skip(8.0)
+    s.choose(col.next(38.0), "Button", Picker { field: "choice button", options: "style" }, route.button)
+    col.skip(8.0)
+    title(mut s.paper, col.next(24.0), "Requires")
+    s.paper.text_field(col.next(38.0), nako.ui.TextField { key: "when$i", label: "Requires $number", text: route.when.clone(), hint: "key, !alarm" })
+    col.skip(8.0)
+    title(mut s.paper, col.next(24.0), "Set flags")
+    s.paper.text_field(col.next(38.0), nako.ui.TextField { key: "set$i", label: "Set flags $number", text: route.set.clone(), hint: "key, !alarm" })
+    col.skip(8.0)
+    s.action_fields(mut col, route)
+    col.skip(6.0)
+}

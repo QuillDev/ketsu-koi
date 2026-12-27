@@ -1,0 +1,74 @@
+namespace koi
+
+// Paths address record collections by id, ordered lists (choices, layers,
+// events) by zero-based index. Only '+' appends to an ordered list.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Edit {
+    op: str
+    path: str
+    value: std.json.Value = .Null
+}
+
+priv fn edit_node(v: std.json.Value, e: Edit, path: Vec<str>, depth: u64) -> Option<str> {
+    if depth == path.len() { return .Some(e.value.encode()) }
+    let name = path[depth]
+    let last = depth + 1 == path.len()
+    let removing = last && e.op == "remove"
+    let parts: Vec<str> = []
+    let found = false
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            let child = values.get(i)
+            let prefix = "${std.json.encode(key)}:"
+            if key != name { parts.push("$prefix${child.encode()}"); continue }
+            found = true
+            if removing { continue }
+            let .Some(text) = edit_node(child, e, path, depth + 1) else { return .None }
+            parts.push("$prefix$text")
+        }
+        if !found {
+            if removing { return .None }
+            let empty = std.json.Value.parse("[]") ?? .Null
+            let .Some(text) = edit_node(empty, e, path, depth + 1) else { return .None }
+            parts.push("${std.json.encode(name)}:$text")
+        }
+        return .Some("{${std.text.join(parts, ",")}}")
+    }
+    if v is .List { items } {
+        let by_id = ketsu.engine.includes(["screens", "buttons", "assets", "templates", "triggers"], path[depth - 1])
+        for i in 0..items.len() {
+            let item = items.get(i)
+            let key = if by_id { (item.get("id") ?? .Null).as_str() ?? "" } else { "$i" }
+            if key != name { parts.push(item.encode()); continue }
+            found = true
+            if removing { continue }
+            let .Some(text) = edit_node(item, e, path, depth + 1) else { return .None }
+            parts.push(text)
+        }
+        if last && by_id && !removing && (e.value.get("id") ?? .Null).as_str() != .Some(name.clone()) { return .None }
+        if !found {
+            if !last || removing || !by_id && name != "+" { return .None }
+            parts.push(e.value.encode())
+        }
+        return .Some("[${std.text.join(parts, ",")}]")
+    }
+    .None
+}
+
+pub fn patch(p: ketsu.engine.Project, edits: str) -> Result<str, str> {
+    let batch = std.json.decode<Vec<Edit>>(edits) catch { std.json.Bad { at, expected, .. } => return .Err("patch byte $at: expected $expected") }
+    if batch.is_empty() || batch.len() > 256 { return .Err("expected 1..256 edits") }
+    let data = std.json.encode(p)
+    for e in batch {
+        if !e.path.starts_with("/") || e.path.len() > 512 || !ketsu.engine.includes(["set", "remove"], e.op) || e.value.is_null() != (e.op == "remove") { return .Err("expected set with value or remove at ${e.path}") }
+        let path = e.path[1..e.path.len()].clone().split("/")
+        if path.contains("") || path.len() > 10 || ketsu.engine.includes(["version", "format", "dialogue"], path[0]) { return .Err("invalid path ${e.path}") }
+        let root = std.json.Value.parse(data) catch { std.json.Bad { .. } => return .Err("invalid project JSON") }
+        let .Some(changed) = edit_node(root, e, path, 0) else { return .Err("missing path or mismatched id: ${e.path}") }
+        if changed.len() > ketsu.engine.MAX_PROJECT { return .Err("project too large") }
+        data = changed
+    }
+    .Ok(data)
+}

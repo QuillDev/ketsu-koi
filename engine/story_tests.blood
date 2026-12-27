@@ -1,0 +1,193 @@
+namespace ketsu.engine
+
+test "loading a slot restores the exact dialogue and its unlocked paths without affecting other slots" {
+    let start = Screen { id: "start", choices: [Route { next: "gate", set: "key, !alarm" }] }
+    let gate = Screen { id: "gate", choices: [
+        Route { label: "Open", next: "inside", when: "key, !alarm" }
+        Route { label: "Wait", next: "outside", when: "!key" }
+    ] }
+    let saves = Saves {}
+    let run = Run { line: "start", flags: ["alarm"] }
+    saves.save(1, run)
+    assert run.advance(start, 0)
+    saves.save(2, run)
+    let restored = std.json.decode<Saves>(std.json.encode(saves)) ?? Saves {}
+    let previous = restored.load(1) ?? Run { line: "" }
+    assert previous.line == "start" && previous.flags.contains("alarm")
+    let now = restored.load(2) ?? Run { line: "" }
+    assert !now.advance(gate, 1)
+    assert now.advance(gate, 0)
+    assert now.line == "inside"
+}
+
+test "a shared project preserves custom art and playable branches, rejecting a missing destination" {
+    let p = Project.new()
+    p.embed("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+    p.screens = [Screen { id: "outside", text: "Open?", choices: [Route { next: "room", set: "key" }] }, Screen { id: "room", text: "It’s you." }]
+    let copy = Project.read(p.export()) ?? Project.new()
+    assert std.text.join(copy.image, "") == std.text.join(p.image, "")
+    let run = Run { line: "outside" }
+    assert run.advance(copy.screens[0], 0)
+    let at = copy.index(run.line) ?? 0
+    assert copy.screens[at].text == "It’s you."
+    p.screens[0].choices[0].next = "missing"
+    assert Project.read(p.export()).is_none()
+}
+
+test "the story map shows all routes through a reunion, replay loop and unlinked draft exactly once" {
+    let p = Project.new()
+    p.screens = [
+        Screen { id: "opening", choices: [Route { label: "Run", next: "town" }, Route { label: "Wait", next: "ford" }] }
+        Screen { id: "town", choices: [Route { label: "Swim", next: "ford" }] }
+        Screen { id: "ford", choices: [Route { label: "Return", next: "opening" }, Route { label: "Go back", next: "opening" }, Route { label: "Finish" }] }
+        Screen { id: "unused" }
+    ]
+    let graph = p.graph()
+    assert graph.nodes.len() == 4 && graph.branches.len() == 4
+    let routes: Vec<str> = []
+    for edge in graph.branches {
+        for label in edge.labels {
+            let from = p.screens[edge.from]
+            routes.push("${from.id}: $label to ${p.screens[edge.to].id}")
+        }
+    }
+    assert routes.len() == 5
+    for route in ["opening: Run to town", "opening: Wait to ford", "town: Swim to ford", "ford: Return to opening", "ford: Go back to opening"] {
+        assert routes.contains(route)
+    }
+}
+
+test "a saved detour returns to the interrupted line with its prize, while back undoes it" {
+    let p = Project.new()
+    p.screens = [
+        Screen { id: "intro", choices: [Route { next: "ask" }] }
+        Screen { id: "ask", choices: [Route { next: "board", when: "ticket" }, Route { next: "cat", set: "coin" }] }
+        Screen { id: "cat", cues: ["aside"] }
+        Screen { id: "machine", cues: ["aside"] }
+        Screen { id: "prize", cues: ["aside"], choices: [Route { next: "@return" }] }
+        Screen { id: "board" }
+    ]
+    p.jumps = [Jump { target: "machine", when: "coin", next: "prize", set: "ticket" }]
+    let run = p.first()
+    assert run.follow(p, p.screens[0].choices[0])
+    assert run.follow(p, p.screens[1].choices[1])
+    assert run.follow(p, Route { next: "machine" })
+    assert run.line == "prize"
+    let book = Saves {}
+    book.save(1, run)
+    let saved = std.json.decode<Saves>(std.json.encode(book)) ?? Saves {}
+    let restored = saved.load(1) ?? Run { line: "" }
+    assert restored.follow(p, p.screens[4].choices[0])
+    assert restored.line == "ask" && restored.follow(p, p.screens[1].choices[0])
+    assert restored.line == "board"
+    assert run.back(p) && run.line == "cat" && run.matches("coin, !ticket")
+}
+
+test "a shared story inherits its layout and button until a scene overrides them" {
+    let p = Project.new()
+    p.assets = [Asset { id: "frame", kind: "texture", data: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }]
+    p.buttons = [Button { id: "paper", normal: "frame", slice: 4 }, Button { id: "seal" }]
+    p.base = "standard"
+    p.templates = [
+        Template { id: "standard", layers: [Layer { kind: "choices", source: "paper" }] }
+        Template { id: "letter", layers: [Layer { kind: "choices", source: "seal" }] }
+    ]
+    p.screens[1].layout = "letter"
+    let copy = Project.read(p.export()) ?? Project.new()
+    assert copy.button_for("", copy.layout_for(0), "choices", copy.first()) == "paper"
+    assert copy.button_for("", copy.layout_for(1), "choices", copy.first()) == "seal"
+    assert copy.button_for("paper", copy.layout_for(1), "choices", copy.first()) == "paper"
+    assert copy.buttons[0].texture(.Pressed) == "frame" && copy.assets[0].data == p.assets[0].data
+    p.buttons[0].normal = "missing"
+    assert Project.read(p.export()).is_none()
+    p.buttons[0].normal = "frame"
+    p.assets[0].kind = "expression"
+    assert Project.read(p.export()).is_none()
+}
+
+test "a conditional click sound replaces the default only when unlocked and keeps other actions in order" {
+    let p = Project.new()
+    p.events = [
+        Binding { on: "click", action: "sound", value: "tap" }
+        Binding { on: "click", action: "pose", value: "awe" }
+        Binding { on: "click", target: "seal", when: "key", action: "sound", value: "tear" }
+        Binding { on: "hover", target: "seal", action: "sound", value: "rustle" }
+        Binding { on: "click", target: "seal", action: "goto", value: "bell" }
+    ]
+    let run = p.first()
+    assert [b.value.clone() for b in p.handlers("click", "seal", run)] == ["tap", "awe", "bell"]
+    run.apply("key")
+    assert [b.value.clone() for b in p.handlers("click", "seal", run)] == ["awe", "tear", "bell"]
+    assert [b.value.clone() for b in p.handlers("click", "other", run)] == ["tap", "awe"]
+}
+
+test "a hidden door needs a key, and a saved countdown continues without replaying earlier timers" {
+    let p = Project.new()
+    p.screens = [
+        Screen { id: "room", kind: "canvas", triggers: [
+            Trigger { id: "take", action: Route { set: "key", when: "!key" } }
+            Trigger { id: "door", hidden: true, action: Route { when: "key", next: "bridge", set: "!key" } }
+        ] }
+        Screen { id: "bridge", kind: "canvas", triggers: [
+            Trigger { id: "light", on: "after", ms: 100, action: Route { set: "lit" } }
+            Trigger { id: "cross", on: "after", ms: 450, action: Route { when: "lit", next: "island" } }
+        ] }
+        Screen { id: "island", kind: "canvas", ending: "Home" }
+    ]
+    let r = p.first()
+    assert !r.step(p, "click:door").accepted && r.line == "room"
+    assert r.step(p, "click:take").accepted && r.step(p, "click:door").accepted
+    assert r.line == "bridge" && r.matches("!key")
+    assert r.step(p, "wait:100").accepted
+    let restored = std.json.decode<Run>(std.json.encode(r)) ?? Run { line: "" }
+    assert !restored.step(p, "wait:100").accepted && restored.line == "bridge"
+    assert restored.step(p, "wait:350").accepted && restored.line == "island"
+
+    let report = p.audit(100)
+    assert report.clean()
+    let replay = p.first()
+    for path in report.paths {
+        if path.screen == "island" { for step in path.steps { assert replay.step(p, step).accepted } }
+    }
+    assert replay.line == "island"
+    p.screens[0].triggers[1].action.when = "missing"
+    let broken = p.audit(100)
+    assert broken.blocked.contains("room click:door")
+    assert broken.unreachable.contains("bridge") && broken.unreachable.contains("island")
+    let map = p.graph()
+    assert map.branches.len() == 2
+    assert map.branches[0].from == 0 && map.branches[0].to == 1
+    assert map.branches[1].from == 1 && map.branches[1].to == 2
+}
+
+test "a button can open a screen and change its appearance, but a locked jump is reported even with another way in" {
+    let p = Project.new()
+    p.screens = [
+        Screen { id: "porch", kind: "canvas", layout: "door", triggers: [Trigger { id: "window", action: Route { next: "inside" } }] }
+        Screen { id: "inside" }
+    ]
+    p.buttons = [Button { id: "seal" }]
+    p.templates = [Template { id: "door", layers: [Layer { kind: "button", source: "seal" }] }]
+    p.events = [
+        Binding { on: "click", target: "seal", action: "pose", value: "awe" }
+        Binding { on: "click", target: "seal", action: "goto", value: "inside" }
+    ]
+    let r = p.first()
+    assert r.step(p, "button:seal").accepted && r.line == "inside" && r.pose == "awe"
+    assert p.audit(100).clean()
+    p.events[1].when = "missing"
+    let report = p.audit(100)
+    assert report.unreachable.is_empty() && report.blocked.contains("porch button:seal -> inside")
+}
+
+test "a saved v1 dialogue still unlocks the same choice after exporting and reopening as screens" {
+    let old = Project.read("""
+        {"format":"ketsu-koi","version":1,"id":"book","menu":{},"dialogue":[{"id":"gate","choices":[{"when":"key","next":"home"}]},{"id":"home","text":"Welcome"}]}
+        """) ?? Project.new()
+    let book = Project.read(old.export()) ?? Project.new()
+    let saved = std.json.decode<Run>("""
+        {"line":"gate","flags":["key"]}
+        """) ?? Run { line: "" }
+    assert saved.step(book, "choice:0").accepted && saved.line == "home"
+    assert book.screens[book.index(saved.line) ?? 0].text == "Welcome"
+}

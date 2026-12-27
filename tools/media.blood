@@ -1,0 +1,13 @@
+namespace koi
+
+// Keep large binary payloads out of edit scripts and tool responses.
+pub fn media(kind: str, id: str, path: str) -> Result<ketsu.engine.Asset, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read(path)?
+    let mime = if path.ends_with(".png") { "image/png" } else if path.ends_with(".jpg") || path.ends_with(".jpeg") { "image/jpeg" }
+        else if path.ends_with(".webp") { "image/webp" } else if path.ends_with(".mp3") { "audio/mpeg" }
+        else if path.ends_with(".wav") { "audio/wav" } else if path.ends_with(".ogg") { "audio/ogg" } else { return .Err("expected PNG, JPEG, WebP, MP3, WAV or OGG") }
+    if data.len() > 6000000 { return .Err("asset too large") }
+    let a = ketsu.engine.Asset { kind: kind.clone(), id: id.clone(), data: "data:$mime;base64,${std.enc.base64_str(data, .Standard)}" }
+    if !a.valid() { return .Err("invalid asset id, kind, format or size") }
+    .Ok(a)
+}
