@@ -10,7 +10,10 @@ if [[ ! -f nako-native/ui/ui/package.blood || ! -f nako-native/renderer/browser/
 fi
 out=$(mktemp -d build-web.XXXXXXXX)
 trap 'rm -rf "$out"' EXIT
-BLOOD=$blood nako-native/scripts/build-wasm.sh ketsu "$out"
+# Blood skips the link when its last output is still in place.
+BLOOD=$blood nako-native/scripts/build-wasm.sh ketsu build/web
+nako-native/scripts/copy-web-host.sh "$out"
+install -m 755 build/web/app.wasm "$out/"
 install -m 644 index.html page.css browser-*.js art/* "$out/"
 
 # Each game file given gets its own playable page, with a separate editor draft at edit/.
