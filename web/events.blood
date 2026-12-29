@@ -2,6 +2,8 @@ namespace ketsu
 
 pub struct Target { pub at: nako.ui.Spot, pub id: str }
 pub struct Events {
+    pub motion: Motion = Motion {}
+    pub tracking: bool = false
     pub menu: ketsu.engine.Run = ketsu.engine.Run { line: "" }
     pub targets: Vec<Target> = []
     pub over: Option<u64> = .None
@@ -32,7 +34,7 @@ pub fn App.point(mut s: App, x: f32, y: f32, held: bool) -> bool {
     let hit: Option<u64> = .None
     for i in 0..s.events.targets.len() { if s.events.targets[i].at.has(x, y) { hit = .Some(i) } }
     let changed = s.events.over != hit
-    let redraw = changed || s.events.held != held && (hit.is_some() || s.paper.follows_pointer)
+    let redraw = changed || s.events.tracking || s.events.held != held && (hit.is_some() || s.paper.follows_pointer)
     s.events.x = x
     s.events.y = y
     s.events.held = held

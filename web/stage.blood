@@ -47,15 +47,24 @@ pub fn App.heading(mut s: App, at: nako.ui.Spot, text: str, size: f32, ink: u32)
     s.print_at(at, text, pt, ink)
 }
 
-pub fn App.stage(mut s: App, at: nako.ui.Spot) {
+pub fn App.stage(mut s: App, view: nako.ui.Spot) {
     let story = s.editing && s.preview_story()
-    s.surface(at, story)
+    let index = if s.run is .Some(r) { s.project.index(r.line) ?? 0 } else { s.line }
+    let layout = if s.run.is_some() || story { s.project.layout_for(index) } else { s.project.template(s.project.menu.layout) }
+    if s.editing && s.view == .Project && s.studio.tab == 2 && s.studio.template < s.project.templates.len() { layout = .Some(s.studio.template) }
+    let at = view
+    if layout is .Some(t) && s.project.templates[t].width > 0 {
+        s.paper.open(view)
+        s.paper.block(view, CANVAS, 0.0)
+        at = fit_grid(view, s.project.templates[t])
+    }
+    if !s.editing { s.events.motion.stage = at }
+    s.surface(at, story, index, layout)
     if s.slots || s.confirm || s.fetching || s.reader.log { return }
-    if s.run is .Some(r) && s.project.index(r.line) is .Some(i) { s.targets(at, i) }
-    else if story { s.targets(at, s.line) }
+    if s.run.is_some() || story { s.targets(at, index) }
 }
 
-priv fn App.surface(mut s: App, at: nako.ui.Spot, story: bool) {
+priv fn App.surface(mut s: App, at: nako.ui.Spot, story: bool, line: u64, layout: Option<u64>) {
     if s.fetching {
         s.paper.open(at)
         s.paper.block(at, CANVAS, 0.0)
@@ -63,15 +72,12 @@ priv fn App.surface(mut s: App, at: nako.ui.Spot, story: bool) {
         return
     }
     let menu = s.run.is_none() && !story
-    let line = if s.run is .Some(run) { s.project.index(run.line) ?? 0 } else { s.line }
     if !s.editing {
         s.paper.theme = nako.ui.Theme { paper: 0xceced0, ink: KEY_INK, accent: SELECTION }
         let size = if s.slots { 26.0f32 } else { 22.0f32 }
         s.paper.skin = .Some(s.pixel_skin(nako.ui.ButtonFont { size, face: JERSEY, metrics: s.jersey.clone(), lift: 0.10 }))
     }
     let canvas = !menu && s.project.screens[line].kind == "canvas"
-    let layout = if menu { s.project.template(s.project.menu.layout) } else { s.project.layout_for(line) }
-    if s.editing && s.view == .Project && s.studio.tab == 2 && s.studio.template < s.project.templates.len() { layout = .Some(s.studio.template) }
     if canvas && !s.confirm && !s.slots && layout.is_none() {
         s.canvas(at, line)
         if s.reader.log { s.journal(at) } else { s.footer_bar(at, false) }
@@ -142,7 +148,7 @@ priv fn App.surface(mut s: App, at: nako.ui.Spot, story: bool) {
 }
 
 priv fn App.footer_bar(mut s: App, at: nako.ui.Spot, menu: bool) {
-    if s.editing { return }
+    if s.editing || s.play_only { return }
     if menu {
         let row = footer(at)
         s.paper.open(at)

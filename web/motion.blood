@@ -1,0 +1,221 @@
+namespace ketsu
+
+pub fn fit_grid(view: nako.ui.Spot, t: ketsu.engine.Template) -> nako.ui.Spot {
+    if t.width == 0 { return view }
+    let scale = std.f32.min(view.w / t.width.to_f32(), view.h / t.height.to_f32())
+    view.middle(t.width.to_f32() * scale, t.height.to_f32() * scale)
+}
+
+// Transient player input, in fractions of the fitted stage so resizing keeps the grip.
+pub struct Motion {
+    pub stage: nako.ui.Spot = nako.ui.Spot {}
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub progress: f32 = 1.0
+    pub rest: f32 = -1.0
+    pub sampled_ms: u64 = 0
+    pub grip: Option<Drag> = .None
+    pub wave: Wave = Wave {}
+}
+
+pub fn Motion.shift(m: Motion, cell: nako.ui.Spot) -> nako.ui.Spot {
+    nako.ui.spot(cell.x + m.stage.w * m.x * m.progress, cell.y + m.stage.h * m.y * m.progress, cell.w, cell.h)
+}
+
+pub fn App.visit_ms(s: App) -> u64 { ((s.reader.now - s.reader.since) * 1000.0).to_u64() }
+
+@derive(Copy)
+pub struct Wave {
+    pub time: f32 = -1.0
+    pub peak: f32 = 0.0
+    pub direction: f32 = 0.0
+    pub turns: u64 = 0
+}
+
+pub fn Wave.sample(mut w: Wave, x: f32, ms: f32) -> bool {
+    if w.time < 0.0 || ms - w.time > 520.0 { w = Wave { peak: x, time: ms }; return false }
+    let dx = x - w.peak
+    if w.direction * dx > 0.0 { w.peak = x; w.time = ms }
+    else if std.f32.abs(dx) >= 0.044 {
+        if w.direction != 0.0 { w.turns += 1 }
+        w.direction = if dx < 0.0 { -1.0 } else { 1.0 }
+        w.peak = x
+        w.time = ms
+    }
+    w.turns >= 2
+}
+
+pub struct Drag {
+    pub handle: nako.ui.Spot
+    pub id: str
+    pub start_x: f32
+    pub start_y: f32
+    pub base_x: f32
+    pub base_y: f32
+    pub dx: f32 = 0.0
+    pub dy: f32 = 0.0
+    pub distance: f32 = 0.0
+    pub area: f32 = 0.0
+    pub length: f32 = 0.0
+}
+
+// Signed swept area cancels on a retraced path. Test closure and roundness
+// in screen space so a horizontal shake isn't a loop on a wide screen.
+pub fn Drag.sample(mut d: Drag, x: f32, y: f32) {
+    let dx = x - d.start_x
+    let dy = y - d.start_y
+    let u = dx - d.dx
+    let v = dy - d.dy
+    d.length += std.f32.sqrt(u * u + v * v)
+    d.area += d.dx * dy - d.dy * dx
+    d.distance = std.f32.max(d.distance, std.f32.sqrt(dx * dx + dy * dy))
+    d.dx = dx
+    d.dy = dy
+}
+
+pub fn Drag.looped(d: Drag, height: f32) -> bool {
+    d.distance >= height * 0.09 && d.dx * d.dx + d.dy * d.dy <= 0.36 * d.distance * d.distance &&
+        std.f32.abs(d.area) * 10.0 > d.length * d.length
+}
+
+pub fn trigger_box(at: nako.ui.Spot, t: ketsu.engine.Trigger) -> nako.ui.Spot {
+    nako.ui.spot(at.x + at.w * t.x.to_f32() / 100.0, at.y + at.h * t.y.to_f32() / 100.0, at.w * t.w.to_f32() / 100.0, at.h * t.h.to_f32() / 100.0)
+}
+
+pub fn App.begin_motion(mut s: App, i: u64) {
+    let at = s.events.motion.stage
+    let m = Motion { stage: at }
+    // Keep the grip between matching scenes. A move out of a dwell target
+    // is also the start of the next gesture, not a fresh pointer.
+    for t in s.project.screens[i].triggers {
+        if t.gesture == "drag" { m.x = s.events.motion.x; m.y = s.events.motion.y }
+        if t.gesture == "wave" { m.wave = s.events.motion.wave }
+    }
+    if s.project.layout_for(i) is .Some(j) && at.has(s.events.x, s.events.y) {
+        let template = s.project.templates[j]
+        if template.anchor is .Some(a) {
+            let (w, h) = template.grid()
+            m.x = (s.events.x - at.x) / at.w - a.x.to_f32() / w.to_f32()
+            m.y = (s.events.y - at.y) / at.h - a.y.to_f32() / h.to_f32()
+            if a.ms > 0 && !s.reduced { m.progress = 0.0 }
+        }
+    }
+    s.events.motion = move m
+}
+
+priv fn App.gesture(s: App, i: u64, name: str, x: f32, y: f32) -> Option<ketsu.engine.Trigger> {
+    let .Some(r) = s.run else { return .None }
+    for t in s.project.screens[i].triggers {
+        if t.gesture != name || !r.can_click(s.project, t) { continue }
+        let area = trigger_box(s.events.motion.stage, t)
+        if t.draggable { area = s.events.motion.shift(area) }
+        if area.has(x, y) { return .Some(t.clone()) }
+    }
+    .None
+}
+
+pub fn App.pointer_input(mut s: App, kind: u32, x: f32, y: f32, ms: f32) -> bool {
+    if s.slots || s.confirm || s.reader.log || s.reader.hidden || s.editing { return false }
+    let .Some(r) = s.run else { return false }
+    let .Some(i) = s.project.index(r.line) else { return false }
+    let at = s.events.motion.stage
+    if kind == nako.web.LEAVE || at.w <= 0.0 || at.h <= 0.0 {
+        s.events.motion.grip = .None
+        s.events.motion.rest = -1.0
+        s.events.motion.wave = Wave {}
+        return false
+    }
+    if kind == nako.web.DOWN {
+        if s.gesture(i, "drag", x, y) is .Some(handle) {
+            s.events.motion.grip = .Some(Drag { handle: trigger_box(at, handle), id: handle.id.clone(), start_x: x, start_y: y, base_x: s.events.motion.x, base_y: s.events.motion.y })
+            return true
+        }
+        return s.gesture(i, "wave", x, y).is_some()
+    }
+    if std.mem.take(mut s.events.motion.grip) is .Some(d) {
+        d.sample(x, y)
+        if d.distance < 5.0 {
+            if kind == nako.web.UP { return false }
+            s.events.motion.grip = .Some(d)
+            return true
+        }
+        // Follow the hand freely, but land with the whole group on stage.
+        let box = d.handle
+        let left = (at.x - box.x) / at.w
+        let top = (at.y - box.y) / at.h
+        let right = (at.x + at.w - box.x - box.w) / at.w
+        let bottom = (at.y + at.h - box.y - box.h) / at.h
+        if kind == nako.web.UP && s.project.layout_for(i) is .Some(j) {
+            let template = s.project.templates[j]
+            let (w, h) = template.grid()
+            for layer in template.layers {
+                if !layer.draggable || !s.active(layer.when) { continue }
+                left = std.f32.max(left, -layer.x.to_f32() / w.to_f32())
+                top = std.f32.max(top, -layer.y.to_f32() / h.to_f32())
+                right = std.f32.min(right, (w - layer.x - layer.w).to_f32() / w.to_f32())
+                bottom = std.f32.min(bottom, (h - layer.y - layer.h).to_f32() / h.to_f32())
+            }
+        }
+        s.events.motion.x = std.f32.clamp(d.base_x + d.dx / at.w, left, right)
+        s.events.motion.y = std.f32.clamp(d.base_y + d.dy / at.h, top, bottom)
+        if kind == nako.web.MOVE { s.events.motion.grip = .Some(d); return true }
+        if d.looped(at.h) {
+            for t in s.project.screens[i].triggers {
+                if t.gesture == "circle" && r.can_click(s.project, t) { s.step("click:${t.id}"); return true }
+            }
+        }
+        s.step("click:${d.id}")
+        return true
+    }
+    if kind != nako.web.MOVE || x == s.events.x && y == s.events.y { return false }
+    if s.gesture(i, "wave", x, y) is .Some(t) && s.events.motion.wave.sample((x - at.x) / at.w, ms) {
+        s.events.motion.wave = Wave {}
+        s.step("click:${t.id}")
+        return true
+    }
+    if s.gesture(i, "move", x, y) is .Some(t) && s.events.motion.progress >= 1.0 {
+        s.step("click:${t.id}")
+        return true
+    }
+    if s.gesture(i, "dwell", x, y).is_some() {
+        s.events.motion.rest = s.reader.now
+        s.schedule()
+    } else { s.events.motion.rest = -1.0 }
+    false
+}
+
+pub fn App.motion_tick(mut s: App, i: u64) -> bool {
+    let elapsed = s.visit_ms()
+    let last = s.events.motion.sampled_ms
+    s.events.motion.sampled_ms = elapsed
+    let changed = false
+    let running = false
+    if s.project.layout_for(i) is .Some(j) {
+        let t = s.project.templates[j]
+        if t.anchor is .Some(a) && s.events.motion.progress < 1.0 {
+            let f = std.f32.min(1.0, elapsed.to_f32() / a.ms.to_f32())
+            s.events.motion.progress = f * f * (3.0 - 2.0 * f)
+            changed = true
+            running = f < 1.0
+        }
+        if !s.reduced {
+            for l in t.layers {
+                if l.sheet is .Some(sheet) && s.active(l.when) && sheet.frames > 1 {
+                    let end = sheet.ms * (sheet.frames - 1)
+                    if sheet.looping || elapsed < end { running = true }
+                    if (sheet.looping || last < end) && last / sheet.ms != elapsed / sheet.ms { changed = true }
+                }
+            }
+        }
+    }
+    if s.events.motion.rest >= 0.0 && s.gesture(i, "dwell", s.events.x, s.events.y) is .Some(t) {
+        if (s.reader.now - s.events.motion.rest) * 1000.0 >= t.ms.to_f32() {
+            s.events.motion.rest = -1.0
+            s.step("click:${t.id}")
+            return true
+        }
+        s.schedule()
+    }
+    if running { s.schedule() }
+    changed
+}

@@ -121,6 +121,7 @@ pub fn App.file_event(mut s: App, kind: u32, a: f32, b: f32, text: str) -> bool 
         nako.web.ADDRESS => {
             let game = text.split("\n")
             s.workshop = game.len() > 1 && game[1] == "edit"
+            s.play_only = game.len() > 1 && game[1] == "play"
             if !s.has_draft {
                 s.fetching = true
                 s.asks.push(nako.web.Ask { kind: "fetch", tag: "game", method: "GET", at: game[0].clone() })

@@ -26,11 +26,30 @@ pub struct Button {
     @std.Json(omit_empty) pub ink: str = ""
 }
 
-// Layer order is paint order. Coordinates are percentages of the containing screen.
+// Optional row-major sprite sheet. The final frame holds unless looping.
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Sheet {
+    pub columns: u64
+    pub frames: u64
+    pub ms: u64
+    pub looping: bool = false
+}
+
+// The movable layers can come to rest on a point picked by the player.
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Anchor { pub x: u64, pub y: u64, pub ms: u64 = 0 }
+
+// Layer order is paint order. The default coordinate grid is 100 by 100.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Layer {
     pub kind: str
+    @std.Json(omit_empty) pub sheet: Option<Sheet> = .None
+    pub draggable: bool = false
+    pub track_x: u64 = 0
+    pub track_y: u64 = 0
     pub x: u64 = 0
     pub y: u64 = 0
     pub w: u64 = 100
@@ -47,6 +66,9 @@ pub struct Template {
     pub id: str
     pub name: str = ""
     pub screen: str = "story"
+    @std.Json(omit_empty) pub anchor: Option<Anchor> = .None
+    pub width: u64 = 0
+    pub height: u64 = 0
     pub layers: Vec<Layer> = []
 }
 
@@ -58,6 +80,10 @@ pub struct Binding {
     pub when: str = ""
     pub action: str
     pub value: str = ""
+}
+
+pub fn Template.grid(t: Template) -> (u64, u64) {
+    if t.width == 0 { (100, 100) } else { (t.width, t.height) }
 }
 
 pub const TRIGGERS: [str; 7] = ["click", "hover", "enter", "advance", "type", "menu", "scene"]
@@ -210,10 +236,17 @@ pub fn Project.valid_design(p: Project) -> bool {
         let t = p.templates[i]
         if !identifier(t.id) || (p.template(t.id) ?? 32) != i || t.name != plain(t.name, 42) || t.layers.len() > 48 { return false }
         if t.screen != "story" && t.screen != "menu" { return false }
+        if (t.width == 0) != (t.height == 0) || t.width > 8192 || t.height > 8192 { return false }
+        let (w, h) = t.grid()
+        if t.anchor is .Some(a) && (a.x > w || a.y > h || a.ms > MAX_DELAY) { return false }
         for l in t.layers {
             if t.screen == "story" && !includes(STORY_LAYERS, l.kind) { return false }
             if t.screen == "menu" && !includes(MENU_LAYERS, l.kind) { return false }
-            if l.w == 0 || l.h == 0 || l.w > 100 || l.h > 100 || l.x > 100 - l.w || l.y > 100 - l.h { return false }
+            if l.w == 0 || l.h == 0 || l.w > w || l.h > h || l.x > w - l.w || l.y > h - l.h { return false }
+            if l.track_x > w || l.track_y > h { return false }
+            if l.sheet is .Some(a) {
+                if l.kind != "art" || a.columns == 0 || a.columns > a.frames || a.frames > 4096 || a.ms == 0 || a.ms > MAX_DELAY { return false }
+            }
             if !l.ink.is_empty() && p.rgb(l.ink).is_none() { return false }
             if !p.source_ok(l.kind, l.source) || l.text != plain(l.text, 80) || l.when != plain(l.when, 64) { return false }
         }

@@ -208,7 +208,8 @@ export function media(emit) {
     const {kind, tag, at, body} = spec
     if (kind === 'preview' || kind === 'transport') return preview(spec)
     if (kind === 'timer') {
-      setTimeout(() => emit(Number(tag), performance.now(), 0, ''), Number(body))
+      const tick = () => emit(Number(tag), performance.now(), 0, '')
+      setTimeout(() => document.hidden ? requestAnimationFrame(tick) : tick(), Number(body))
     } else if (kind === 'external') {
       window.open(at, '_blank', 'noopener,noreferrer')
     } else if (kind === 'clipboard') {

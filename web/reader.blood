@@ -38,7 +38,7 @@ pub fn App.ambience(mut s: App) {
 
 pub fn App.schedule(mut s: App) {
     if s.ticking || s.still_frame { return }
-    if s.reduced && !s.reader.auto {
+    if s.reduced && !s.reader.auto && s.events.motion.rest < 0.0 {
         let .Some(run) = s.run else { return }
         let .Some(i) = s.project.index(run.line) else { return }
         if s.project.screens[i].next_alarm(run.elapsed_ms).is_none() { return }
@@ -56,6 +56,7 @@ pub fn App.enter(mut s: App) {
     s.reader.log = false
     s.reader.hidden = false
     s.reader.since = s.reader.now
+    s.begin_motion(i)
     s.reader.last = 0.0
     s.reader.wait = 0.0
     s.events.fade = 0.0
@@ -94,11 +95,14 @@ pub fn App.tick(mut s: App, ms: f32) -> bool {
     let .Some(run) = s.run else { return false }
     let .Some(i) = s.project.index(run.line) else { return false }
     let alarm = s.project.screens[i].next_alarm(run.elapsed_ms)
-    if alarm.is_none() && s.events.fade == 0.0 && !s.reader.auto && s.project.layout_for(i).is_none() && s.project.screens[i].pose.is_empty() && run.pose.is_empty() && s.reader.revealed { return false }
+    let pose = !run.pose.is_empty() || !s.project.screens[i].pose.is_empty()
+    if alarm.is_none() && s.events.fade == 0.0 && s.events.motion.rest < 0.0 && !s.reader.auto && !pose && s.reader.revealed && s.project.layout_for(i).is_none() { return false }
     let dt = if s.reader.last == 0.0 { 0.0f32 } else { std.f32.clamp((ms - s.reader.last) * 0.001, 0.0, 0.25) }
     s.reader.last = ms
-    s.schedule()
-    if s.slots || s.reader.log || s.confirm { return false }
+    let canvas = s.project.screens[i].kind == "canvas" && !s.project.has_layer(i, run, "dialogue") && s.project.events.is_empty()
+    let fading = s.events.fade > 0.0
+    if !canvas || alarm.is_some() || fading || s.reader.auto || pose { s.schedule() }
+    if s.slots || s.reader.log || s.confirm { s.schedule(); return false }
     s.reader.now += dt
     if s.reader.now - s.events.fade_at >= s.events.fade { s.events.fade = 0.0 }
     if alarm is .Some(due) {
@@ -110,6 +114,8 @@ pub fn App.tick(mut s: App, ms: f32) -> bool {
             s.run = .Some(current)
         }
     }
+    let moving = s.motion_tick(i)
+    if canvas && !s.reader.auto && !pose { return moving || fading }
     let line = s.project.screens[i].clone()
     let phrase = line.text.replace("*", "")
     if !s.reader.hidden && !s.reader.revealed && !s.project.events.is_empty() {

@@ -28,6 +28,14 @@ function paint(ink, text, w, h, get, snapshot) {
   const key = parts[0]
   if (!key) return
   if (key.startsWith('snapshot:')) return snapshot(ink, key, w, h)
+  if (key.startsWith('sheet:')) {
+    const [, columns, rows, frame, id] = key.split(':')
+    const asset = get(id)
+    if (asset.state !== 'ready') return
+    const { image } = asset, sw = image.naturalWidth / columns, sh = image.naturalHeight / rows
+    ink.imageSmoothingEnabled = false
+    return ink.drawImage(image, frame % columns * sw, Math.floor(frame / columns) * sh, sw, sh, 0, 0, w, h)
+  }
   if (key.startsWith('slice:')) return drawSlice(ink, key, get, w, h)
   if (key.startsWith('mix:')) return drawLayers(ink, parts, get, w, h)
   const asset = get(key.replace(/^(pixel|fit|cover):/, ''))

@@ -86,7 +86,8 @@ export async function start(read = readDraft) {
       } else if (kind === 'picture') {
         const asset = picture(where)
         asset.ready.then(() => { if (asset.state === 'ready') emit(Number(tag), 0, 0, body) })
-      } else if (['upload', 'drop', 'decode', 'open', 'read', 'store'].includes(kind)) io(ask)
+      } else if (kind === 'drop' && mode === 'play') continue
+      else if (['upload', 'drop', 'decode', 'open', 'read', 'store'].includes(kind)) io(ask)
       else if (kind === 'download') save(where, body)
       else if (kind === 'say') document.querySelector('[aria-live="polite"]').textContent = body
       else if (kind === 'cursor') document.querySelector('canvas').style.cursor = where
@@ -96,11 +97,11 @@ export async function start(read = readDraft) {
   }
   function done() { serve(); wake() }
   function size() { tell(13, matchMedia('(pointer: coarse)').matches ? 1 : 0, innerWidth, innerHeight) }
-  const view = await read(`${keep}-view`)
+  const { game, mode } = document.documentElement.dataset
+  const view = mode !== 'play' && await read(`${keep}-view`)
   size()
   if (view) tell(21, 0, 0, 0, 0, 0, view)
   tell(12, 0, 0, 0, 0, 0, crypto.randomUUID())
-  const { game, mode } = document.documentElement.dataset
   if (game) tell(9, 0, 0, 0, 0, 0, `${game}\n${mode || ''}`)
   serve()
   addEventListener('resize', () => { size(); done() })
