@@ -48,6 +48,7 @@ pub struct App {
     pub generation: u64 = 0
     pub fetching: bool = false
     pub workshop: bool = false
+    pub play_only: bool = false
     pub still_frame: bool = false
     pub reduced: bool = false
     pub ticking: bool = false
@@ -106,6 +107,7 @@ pub fn App.draw(s: App, mut v: ui.View<Msg>) {
 
 pub fn App.act(mut s: App, msg: Msg) {
     s.is_dirty = true
+    if s.play_only && (msg is .Edit || msg is .Import) { return }
     if s.click_event(msg) { return }
     if !(msg is .DeleteLine) { s.deleting = false }
     match msg {
@@ -314,6 +316,13 @@ pub fn App.event(mut s: App, kind: u32, mods: u32, a: f32, b: f32, c: f32, d: f3
         if kind == nako.web.UP || kind == nako.web.LEAVE { s.color.up() }
     }
     if kind == nako.web.DOWN && s.player.track.has(a, b) { return 2u32 }
+    if kind == nako.web.DOWN || kind == nako.web.UP || kind == nako.web.MOVE || kind == nako.web.LEAVE {
+        if s.pointer_input(kind, a, b, d) {
+            let _ = s.point(a, b, kind == nako.web.DOWN || kind == nako.web.MOVE && c > 0.0)
+            s.is_dirty = true
+            return 2u32
+        }
+    }
     let over_map = s.view == .Map && s.picker.is_none() && s.map.view.has(a, b)
     let used = match kind {
         TICK => s.tick(a)

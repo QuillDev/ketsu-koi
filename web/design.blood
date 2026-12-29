@@ -109,7 +109,8 @@ pub fn App.design_action(mut s: App, op: str) {
         "add layer" => {
             let n = s.project.templates[t].layers.len()
             if n >= 48 { return }
-            s.project.templates[t].layers.push(ketsu.engine.Layer { kind: "text", x: 25, y: 25, w: 50, h: 10, text: "Text" })
+            let (w, h) = s.project.templates[t].grid()
+            s.project.templates[t].layers.push(ketsu.engine.Layer { kind: "text", x: w / 4, y: h / 4, w: std.num.max(1, w / 2), h: std.num.max(1, h / 10), text: "Text" })
             s.studio.layer = n
         }
         "remove layer" => {
@@ -178,6 +179,7 @@ pub fn App.design_choose(mut s: App, id: str) {
         "layer kind" => {
             if s.project.templates[t].layers[j].kind == id { return }
             s.project.templates[t].layers[j].kind = id.clone()
+            s.project.templates[t].layers[j].sheet = .None
             s.project.templates[t].layers[j].source = ""
             s.project.templates[t].layers[j].text = ""
         }
@@ -214,7 +216,8 @@ pub fn App.design_type(mut s: App, key: str, text: str) {
     let d = s.studio
     let t = d.template
     let i = d.layer
-    let n = std.num.min(256, std.num.parse_u64(text) ?? 0)
+    let value = std.num.parse_u64(text) ?? 0
+    let n = std.num.min(256, value)
     match key {
         "design-id" => { s.file.id = ketsu.engine.plain(text, 57); return }
         "design-display" => { s.file.name = ketsu.engine.plain(text, 42); return }
@@ -238,14 +241,15 @@ pub fn App.design_type(mut s: App, key: str, text: str) {
         "design-link" => s.project.events[d.event].value = ketsu.engine.plain(text, 200)
         "design-x" | "design-y" | "design-w" | "design-h" => {
             let l = s.project.templates[t].layers[i].clone()
+            let (w, h) = s.project.templates[t].grid()
             match key {
-                "design-x" => l.x = std.num.min(n, 99)
-                "design-y" => l.y = std.num.min(n, 99)
-                "design-w" => l.w = std.num.max(1, n)
-                _ => l.h = std.num.max(1, n)
+                "design-x" => l.x = std.num.min(value, w - 1)
+                "design-y" => l.y = std.num.min(value, h - 1)
+                "design-w" => l.w = std.num.max(1, value)
+                _ => l.h = std.num.max(1, value)
             }
-            l.w = std.num.min(l.w, 100 - l.x)
-            l.h = std.num.min(l.h, 100 - l.y)
+            l.w = std.num.min(l.w, w - l.x)
+            l.h = std.num.min(l.h, h - l.y)
             s.project.templates[t].layers[i] = move l
         }
         _ => return

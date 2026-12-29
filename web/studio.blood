@@ -152,7 +152,7 @@ priv fn App.layouts_editor(mut s: App, mut col: nako.ui.Column) {
         s.choose(col.next(38.0), label, Picker { field: "source", options: kind }, l.source)
     }
     if l.kind == "text" || l.kind == "button" { input(mut s.paper, col.next(38.0), nako.ui.TextField { label: "Text", key: "design-text", text: l.text.clone(), hint: if l.kind == "button" { "Button label" } else { "Text" } }) }
-    let names = ["X %", "Y %", "Width %", "Height %"]
+    let names = if t.width == 0 { ["X %", "Y %", "Width %", "Height %"] } else { ["X", "Y", "Width", "Height"] }
     let keys = ["x", "y", "w", "h"]
     let values = [l.x, l.y, l.w, l.h]
     let head = nako.ui.Row { at: col.next(18.0), gap: 5.0 }

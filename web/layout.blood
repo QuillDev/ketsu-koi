@@ -163,17 +163,34 @@ pub fn App.layout(mut s: App, at: nako.ui.Spot, clip: nako.ui.Spot, index: u64, 
         s.paper.open(clip)
         s.paper.block(at, CANVAS, 0.0)
     } else { s.backdrop(at, at.w < at.h * 1.08, clip) }
+    let (w, h) = s.project.templates[index].grid()
+    let sx = at.w / w.to_f32()
+    let sy = at.h / h.to_f32()
     let panel: Option<nako.ui.Spot> = .None
     let custom = false
     for l in s.project.templates[index].layers.clone() {
         if !s.active(l.when) { continue }
         if s.reader.hidden && l.kind != "art" && l.kind != "expression" { continue }
-        let cell = nako.ui.spot(at.x + at.w * l.x.to_f32() / 100.0, at.y + at.h * l.y.to_f32() / 100.0, at.w * l.w.to_f32() / 100.0, at.h * l.h.to_f32() / 100.0)
+        let cell = nako.ui.spot(at.x + sx * l.x.to_f32(), at.y + sy * l.y.to_f32(), sx * l.w.to_f32(), sy * l.h.to_f32())
+        if !s.editing && !s.paper.is_still {
+            if l.draggable { cell = s.events.motion.shift(cell) }
+            if l.track_x > 0 || l.track_y > 0 { s.events.tracking = true }
+            if (l.track_x > 0 || l.track_y > 0) && at.has(s.events.x, s.events.y) {
+                cell.x += std.f32.round(std.f32.clamp((s.events.x - cell.x - cell.w * 0.5) * 4.0 / at.w, -1.0, 1.0) * l.track_x.to_f32()) * sx
+                cell.y += std.f32.round(std.f32.clamp((s.events.y - cell.y - cell.h * 0.5) * 4.0 / at.h, -1.0, 1.0) * l.track_y.to_f32()) * sy
+            }
+        }
         s.paper.open(clip)
         match l.kind {
             "art" => {
                 let id = if !l.source.is_empty() { l.source.clone() } else if menu { s.events.menu.scene.clone() } else { s.scene_art(i) }
-                if !id.is_empty() { s.paper.picture(cell, "cover:${s.asset_key(id)}", "") }
+                if id.is_empty() { continue }
+                if l.sheet is .Some(a) {
+                    let n = if s.editing || s.paper.is_still || s.reduced { 0u64 } else { s.visit_ms() / a.ms }
+                    let frame = if a.looping { n % a.frames } else { std.num.min(n, a.frames - 1) }
+                    let rows = (a.frames + a.columns - 1) / a.columns
+                    s.paper.picture(cell, "sheet:${a.columns}:$rows:$frame:${s.asset_key(id)}", "")
+                } else { s.paper.picture(cell, "cover:${s.asset_key(id)}", "") }
             }
             "expression" => {
                 if !l.source.is_empty() { s.paper.picture(cell, "fit:${s.asset_key(l.source)}", "") }
@@ -197,7 +214,8 @@ pub fn App.layout(mut s: App, at: nako.ui.Spot, clip: nako.ui.Spot, index: u64, 
             }
             _ => {
                 let text = match l.kind { "title" => s.project.menu.title.clone(), "speaker" => s.project.screens[i].speaker.clone(), _ => l.text.clone() }
-                let pt = std.f32.min(if l.kind == "title" { 100.0 } else { 28.0 }, cell.h * 0.74)
+                let limit = if l.kind == "title" { 100.0f32 } else { 28.0f32 }
+                let pt = std.f32.min(if s.project.templates[index].width > 0 { limit * sy } else { limit }, cell.h * 0.74)
                 if s.project.rgb(l.ink) is .Some(ink) { s.print_at(cell, text, pt, ink) }
                 else if custom && panel is .Some(box) && box.meets(cell) {
                     let _ = centered(mut s.paper, cell, text, pt, if l.kind == "title" { 3 } else { nako.ui.SEMIBOLD }, 0xfff6e8)

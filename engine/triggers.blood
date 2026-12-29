@@ -16,12 +16,15 @@ pub struct Trigger {
     pub w: u64 = 20
     pub h: u64 = 10
     pub hidden: bool = false
+    pub draggable: bool = false
+    @std.Json(omit_empty) pub gesture: str = ""
     pub action: Route
 }
 
 pub fn Trigger.valid(t: Trigger) -> bool {
     identifier(t.id) && includes(["click", "after", "enter"], t.on) && t.ms > 0 && t.ms <= MAX_DELAY &&
         t.w > 0 && t.h > 0 && t.w <= 100 && t.h <= 100 && t.x <= 100 - t.w && t.y <= 100 - t.h &&
+        (t.gesture.is_empty() || t.on == "click" && includes(["wave", "dwell", "move", "drag", "circle"], t.gesture)) &&
         (t.on != "enter" || t.action.next.is_empty())
 }
 

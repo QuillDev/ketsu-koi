@@ -345,13 +345,17 @@ pub fn App.snapshot(mut s: App, at: nako.ui.Spot, i: u64) -> nako.ui.Paper<Msg> 
     let run = std.mem.replace(mut s.run, .Some(s.project.open_run(i, "", mut out)))
     s.paper.open(at)
     s.paper.block(at, 0x241822, 0.0)
-    if s.project.layout_for(i) is .Some(t) { s.layout(at, at, t, i) }
+    let stage = at
+    if s.project.layout_for(i) is .Some(t) {
+        stage = fit_grid(at, s.project.templates[t])
+        s.layout(stage, stage, t, i)
+    }
     else if s.project.screens[i].kind == "canvas" { s.canvas(at, i) }
     else {
         s.backdrop(at, false, at)
         s.scene(at, false, i)
     }
-    s.targets(at, i)
+    s.targets(stage, i)
     s.run = move run
     std.mem.replace(mut s.paper, move original)
 }

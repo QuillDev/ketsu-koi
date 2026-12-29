@@ -41,7 +41,13 @@ Use IDs for `screens`, `triggers`, `assets`, `buttons` and `templates`. Set a wh
 
 ## Screens and actions
 
-`.ketsukoi` is JSON. Version 2 uses `screens`; version 1 `dialogue` imports as dialogue screens with the original IDs. The first screen starts the game. `kind: "dialogue"` inherits the story layout. `kind: "canvas"` needs no text, choices or layout. An explicit `layout` names a template with layers in paint order. Layer and click rectangles use `x`, `y`, `w`, `h` in percentages.
+`.ketsukoi` is JSON. Version 2 uses `screens`; version 1 `dialogue` imports as dialogue screens with the original IDs. The first screen starts the game. `kind: "dialogue"` inherits the story layout. `kind: "canvas"` needs no text, choices or layout. An explicit `layout` names a template with layers in paint order. Layer and click rectangles use `x`, `y`, `w`, `h` in percentages by default. Give a template a `width` and `height` to fit that aspect ratio and place layers in design units. Trigger rectangles still use percentages of the fitted stage.
+
+On a story screen, an art layer can play a row-major sprite sheet with `"sheet": {"columns": 4, "frames": 8, "ms": 80, "looping": true}`. Omit `looping` to hold the final frame. `track_x` and `track_y` set how far a layer follows the pointer in design units.
+
+Give a click trigger a `gesture` instead of a button: `move`, `dwell` (still for `ms`), `wave` (back and forth), `drag` or `circle` (release a drag after a loop). Mark the drag handle, layers and moving click targets `draggable: true` to move as one group. A template `anchor` with `x`, `y` and `ms` slides that point of the group to the pointer on entry. Keep a plain click alternative for taps. The CLI uses `click:ID` for both.
+
+To launch a packaged game without editor controls or drafts, set `data-mode="play"` alongside `data-game` on its HTML element.
 
 A local trigger has an `id`, `on` and `action`. `click` is the default; `hidden: true` keeps the area interactive without drawing it. `enter` runs on arrival and cannot navigate. `after` fires once per visit at `ms`. Timers at the same deadline run in file order until one navigates. `choices` use the same action fields directly. `when: "key,!alarm"` requires the key and no alarm. `set: "!key,open"` consumes the key and sets open. `next` names the destination; omitting it stays on the screen for a trigger or returns to the menu for a choice. Optional effects: `scene`, `pose`, `sound`, `music`, `fade_ms`. The map includes conditional links before they are unlocked. Select a screen to see links repeated on several screens. Dynamic returns resolve during play.
 

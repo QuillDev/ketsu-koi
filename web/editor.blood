@@ -26,6 +26,7 @@ pub fn App.compose(mut s: App) {
     s.scroll.areas.clear()
     s.rows.clear()
     s.events.targets.clear()
+    s.events.tracking = false
     let theme = nako.ui.Theme.dark()
     theme.accent = 0xfff8f7
     s.paper = nako.ui.Paper<Msg> {

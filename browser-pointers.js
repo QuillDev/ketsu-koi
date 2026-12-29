@@ -42,7 +42,7 @@ export function pointers(tell, done) {
     if (used) done()
   }, true)
   addEventListener('pointermove', v => {
-    const moved = [mods(v), v.clientX, v.clientY, v.buttons]
+    const moved = [mods(v), v.clientX, v.clientY, v.buttons, v.timeStamp]
     if (!finger) {
       const used = tell(KIND.move, ...moved)
       if (used === 2) v.stopImmediatePropagation()
@@ -79,6 +79,10 @@ export function pointers(tell, done) {
         if (tell(KIND.wheel, 0, own.from.x, own.from.y, own.vx * passed, own.vy * passed)) { done(); coast = requestAnimationFrame(step) }
       }
       coast = requestAnimationFrame(step)
+      return
+    }
+    if (v.type === 'pointercancel') {
+      if (tell(KIND.leave)) done()
       return
     }
     const used = tell(KIND.up, mods(v), v.clientX, v.clientY, last.clicks, own ? 1 : 0)

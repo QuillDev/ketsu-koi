@@ -48,7 +48,11 @@ pub fn App.targets(mut s: App, at: nako.ui.Spot, i: u64) {
         let t = s.project.screens[i].triggers[j].clone()
         if t.on != "click" { continue }
         if s.run is .Some(r) && !r.can_click(s.project, t) { continue }
-        let cell = nako.ui.spot(at.x + at.w * t.x.to_f32() / 100.0, at.y + at.h * t.y.to_f32() / 100.0, at.w * t.w.to_f32() / 100.0, at.h * t.h.to_f32() / 100.0)
+        let cell = trigger_box(at, t)
+        if !s.editing {
+            if t.draggable { cell = s.events.motion.shift(cell) }
+            if !t.gesture.is_empty() { continue }
+        }
         if t.hidden && s.editing {
             if s.view == .Preview && s.trigger == .Some(j) { outline = .Some(cell) }
             continue

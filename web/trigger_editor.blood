@@ -23,6 +23,7 @@ pub fn App.screen_edit(mut s: App, op: str) {
                 "hidden" => screen.triggers[i].hidden = !screen.triggers[i].hidden
                 "click" | "after" | "enter" => {
                     screen.triggers[i].on = op.clone()
+                    if op != "click" { screen.triggers[i].gesture = "" }
                     if op == "enter" { screen.triggers[i].action.next = "" }
                 }
                 _ => return
