@@ -2,7 +2,7 @@ Workspace {
     members: [
         "engine", "tools", "web",
         "nako-native/native", "nako-native/desktop", "nako-native/platform", "nako-native/linux-host", "nako-native/mac-host",
-        "nako-native/ui/kit/*", "nako-native/ui/ui", "nako-native/ui/web",
+        "nako-native/ui/kit/*", "nako-native/ui/ui", "nako-native/web-host", "nako-native/window/panels", "nako-native/renderer/browser",
         "nako-native/window/host", "nako-native/window/desktop", "nako-native/window/input", "nako-native/window/appkit",
         "nako-native/window/win32", "nako-native/window/win32_vulkan", "nako-native/window/x11", "nako-native/window/x11_input", "nako-native/window/x11_text", "nako-native/window/x11_vulkan",
         "nako-native/renderer/gfx", "nako-native/renderer/paint", "nako-native/renderer/presenter", "nako-native/renderer/recovery", "nako-native/renderer/vulkan", "nako-native/renderer/metal", "nako-native/renderer/metal_frame"

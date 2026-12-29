@@ -5,7 +5,8 @@ Package {
     deps: [
         Dep { name: "ketsu.engine" }
         Dep { name: "nako.ui", allow_ffi: true }
-        Dep { name: "nako.web" }
+        Dep { name: "nako.web", allow_ffi: true }
+        Dep { name: "browser", allow_ffi: true }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "nako.native", allow_ffi: true }
         Dep { name: "ui.app", allow_ffi: true }

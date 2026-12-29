@@ -15,25 +15,23 @@ pub fn open(w: f32, h: f32, reduced: u32) -> u64 {
     }
 }
 
-priv fn focused_label(scene: ui.Scene<Msg>) -> str {
-    if scene.a11y.node(scene.eph.focus) is .Some(sem) {
-        if sem.role is .TextField {
-            let names = scene.a11y.curr.bytes.view_of()
-            let start = sem.label_at.to_u64()
-            return std.text.from_utf8_slice(names[start..start + sem.label_len.to_u64()]) ?? ""
-        }
-    }
-    ""
+// The first three faces snap the left edge. Jersey has a 10px cap at 14px.
+@export("native_artwork")
+pub fn artwork(runs: [browser.Run], text: [u8], scale: f32) {
+    let styles = [
+        browser.Lettering { cap: 10.0 / 14.0 },
+        browser.Lettering { weight: 500, cap: 10.0 / 14.0 },
+        browser.Lettering { weight: 600, cap: 10.0 / 14.0 },
+        browser.Lettering { weight: 700, cap: 0.7276, snap_left: false },
+        browser.Lettering { cap: 0.7276, snap_left: false },
+        browser.Lettering { weight: 300, cap: 0.7276, snap_left: false },
+    ]
+    provide { browser.Art } { browser.artwork(runs, text, scale, styles) }
 }
 
-// Keep the draft and Native's keyboard target together, including when the
-// page dismisses a field without a pointer event (Enter or Escape).
 priv fn Open.focus(mut o: Open, blur: bool) {
-    let .Some(ix) = o.runner.find_slot(ui.app.MAIN) else { return }
-    let .Some(slot) = o.runner.take_slot(ix) else { return }
-    if blur && slot.session.scene.eph.focus_to(ui.Id.none()) { slot.session.invalidate() }
-    o.app.focused(focused_label(slot.session.scene))
-    o.runner.restore_slot(ix, move slot)
+    let label = nako.web.field(mut o.runner, blur)
+    o.app.focused(label)
 }
 
 @export("native_turn")
