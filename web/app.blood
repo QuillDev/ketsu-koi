@@ -304,11 +304,6 @@ priv fn App.hover(mut s: App, x: f32, y: f32) -> bool {
     changed
 }
 
-// The host sends secondary touches separately, with their pointer ID in place of modifiers.
-priv const TOUCH_DOWN: u32 = 47
-priv const TOUCH_MOVE: u32 = 48
-priv const TOUCH_UP: u32 = 49
-
 pub fn App.event(mut s: App, kind: u32, mods: u32, a: f32, b: f32, c: f32, d: f32, text: str) -> u32 {
     if s.picker == .Some(COLOR) {
         if kind == nako.web.DOWN && s.color.down(a, b) { s.is_dirty = true; return 2u32 }
@@ -353,9 +348,9 @@ pub fn App.event(mut s: App, kind: u32, mods: u32, a: f32, b: f32, c: f32, d: f3
             s.is_dirty = true
             return 2u32
         }
-        TOUCH_DOWN if over_map => { s.map.begin(Contact { id: mods, x: a, y: b }); true }
-        TOUCH_MOVE if s.view == .Map => { let _ = s.map.pan(Contact { id: mods, x: a, y: b }); true }
-        TOUCH_UP if s.view == .Map => { s.map.lift(mods); true }
+        nako.web.TOUCH_DOWN if over_map => { s.map.begin(Contact { id: mods, x: a, y: b }); true }
+        nako.web.TOUCH_MOVE if s.view == .Map => { let _ = s.map.pan(Contact { id: mods, x: a, y: b }); true }
+        nako.web.TOUCH_UP if s.view == .Map => { s.map.lift(mods); true }
         nako.web.DOWN => { s.map.panned = false; s.point(a, b, true) }
         nako.web.UP => s.point(a, b, false)
         nako.web.MOVE => { let changed = s.point(a, b, c > 0.0); s.hover(a, b) || changed }
