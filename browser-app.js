@@ -34,14 +34,17 @@ export async function start(read = readDraft) {
     artwork: { load: loadPicture, resolve: maps.resolve },
   })
   const { wasm: e, wake } = page
-  const handle = e.native_open(innerWidth, innerHeight, matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 0)
-  if (!handle) { page.stop(); throw Error('The window could not open.') }
-  maps.connect(e, handle, page.artwork)
-  const widths = textWidths()
-  const at = e.blood_alloc(widths.byteLength, 16) >>> 0
-  new Float32Array(e.memory.buffer, at, widths.length).set(widths)
-  e.nako_text(handle, at, widths.length)
-  e.blood_free(at, widths.byteLength)
+  let handle
+  try {
+    handle = e.native_open(innerWidth, innerHeight, matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 0)
+    if (!handle) throw Error('The window could not open.')
+    maps.connect(page, handle)
+    const widths = textWidths()
+    const at = e.blood_alloc(widths.byteLength, 16) >>> 0
+    new Float32Array(e.memory.buffer, at, widths.length).set(widths)
+    e.nako_text(handle, at, widths.length)
+    e.blood_free(at, widths.byteLength)
+  } catch (error) { page.stop(); throw error }
 
   function emit(kind, a, b, text) {
     const used = tell(kind, 0, a, b, 0, 0, text)

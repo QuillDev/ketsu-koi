@@ -4,6 +4,7 @@ Package {
     ffi: Ffi { symbols: ["nako_*", "native_*"], common: Link { ld_flags: ["--allow-undefined"] } }
     deps: [
         Dep { name: "ketsu.engine" }
+        Dep { name: "abi" }
         Dep { name: "nako.ui", allow_ffi: true }
         Dep { name: "nako.web", allow_ffi: true }
         Dep { name: "browser", allow_ffi: true }

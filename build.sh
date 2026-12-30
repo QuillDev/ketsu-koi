@@ -3,7 +3,7 @@ set -euo pipefail
 games=()
 for game in "$@"; do games+=("$(realpath "$game")"); done
 cd "$(dirname "$0")"
-blood=${BLOOD:-$HOME/.blood/toolchains/v0.0.24/blood}
+blood=${BLOOD:-$HOME/.blood/toolchains/v0.0.27/blood}
 if [[ ! -f nako-native/ui/ui/package.blood || ! -f nako-native/renderer/browser/canvas.js ]]; then
     echo 'Run git submodule update --init --recursive first.' >&2
     exit 1
