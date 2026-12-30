@@ -1,6 +1,6 @@
 # Ketsu Koi
 
-The Nako Native browser editor and native `koi` use the same Blood engine. Use Blood 0.0.24, `git submodule update --init --recursive` and `blood pkg fetch`. `./koi` builds on first use. Set `BLOOD` to override the pinned compiler path. `bash build.sh` builds the web player and editor in `dist/`; serve it over HTTP. A game is one `.ketsukoi` file that carries its own story, art and sound, and lives outside this repository. Import one in the browser, or run `bash build.sh path/to/my-game.ketsukoi` to give it a page at `/my-game/`, with a separate editor draft at `/my-game/edit/`.
+The Nako Native browser editor and native `koi` use the same Blood engine. Use Blood 0.0.27, `git submodule update --init --recursive` and `blood pkg fetch`. `./koi` builds on first use. Set `BLOOD` to override the pinned compiler path. `bash build.sh` builds the web player and editor in `dist/`; serve it over HTTP. A game is one `.ketsukoi` file that carries its own story, art and sound, and lives outside this repository. Import one in the browser, or run `bash build.sh path/to/my-game.ketsukoi` to give it a page at `/my-game/`, with a separate editor draft at `/my-game/edit/`.
 
 ## Agent workflow
 

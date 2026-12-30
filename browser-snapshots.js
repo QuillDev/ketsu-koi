@@ -12,7 +12,7 @@ export function thumbnails() {
   // Map slots survive edits until the replacement screen is ready.
   let draw, enqueue
   function raster(...args) { draw.raster(...args) }
-  function connect(e, handle, artwork) {
+  function connect({ wasm: e, artwork, signal, fail }, handle) {
     let target, overview
     function rasterize(item) {
       if (!draw) {
@@ -41,7 +41,8 @@ export function thumbnails() {
       for (const item of jobs) {
         jobs.delete(item)
         if (slots.get(item.slot) !== item) continue
-        rasterize(item)
+        if (signal.aborted) return
+        try { rasterize(item) } catch (error) { fail(error); return }
         if (performance.now() >= stop) break
       }
       if (jobs.size) requestAnimationFrame(batch)
